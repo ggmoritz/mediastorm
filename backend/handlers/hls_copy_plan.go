@@ -36,6 +36,12 @@ type HLSClientCaps struct {
 	// cannot be copied plays as an ordinary web session (its own transcode,
 	// seeks by new sessions) instead of the stable compatibility transcode.
 	WebFallback bool `json:"webFallback,omitempty"`
+	// NoAudioCopy converts the audio to AAC, also AAC (the client disallowed
+	// audio stream copy, or its profile rules the track out).
+	NoAudioCopy bool `json:"noAudioCopy,omitempty"`
+	// MaxVideoBitrate caps the video bitrate (bit/s) of the session's
+	// encode: the client's streaming limit. A copy is not affected.
+	MaxVideoBitrate int64 `json:"maxVideoBitrate,omitempty"`
 }
 
 func (c *HLSClientCaps) forceVideoCopy() bool { return c != nil && c.ForceVideoCopy }
@@ -439,6 +445,9 @@ func (session *HLSSession) passesAudio(codec string) bool {
 // multichannel AAC unreliably; an unknown count counts as more). Other clients
 // (the Jellyfin bridge) keep their AAC copied, as before.
 func stableCopyAudioNeedsAAC(selected audioStreamInfo, session *HLSSession) bool {
+	if session.clientDisallowsAudioCopy() {
+		return true
+	}
 	if selected.Codec != "aac" {
 		return !session.passesAudio(selected.Codec)
 	}
@@ -447,6 +456,12 @@ func stableCopyAudioNeedsAAC(selected audioStreamInfo, session *HLSSession) bool
 		return false
 	}
 	return selected.Channels <= 0 || selected.Channels > caps.MaxAudioChannels
+}
+
+// clientDisallowsAudioCopy reports whether the client asked for its audio
+// converted (HLSClientCaps.NoAudioCopy) and the session may convert it.
+func (session *HLSSession) clientDisallowsAudioCopy() bool {
+	return session != nil && session.ClientCaps != nil && session.ClientCaps.NoAudioCopy && !session.audioTranscodingDisabled()
 }
 
 // audioTranscodingDisabled reports whether the session must keep its audio
