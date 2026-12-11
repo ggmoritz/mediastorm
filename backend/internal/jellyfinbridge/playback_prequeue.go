@@ -315,6 +315,7 @@ func (s *Server) vodMediaSource(r *http.Request, p *principal, sess *playSession
 		reasons:     reasons,
 	}
 	opts.encode(q)
+	directPlay := len(reasons) == 0 && s.directPlayAllowed(r, status, req, probe.videoCodec(), audio)
 
 	for i := range streams {
 		st := &streams[i]
@@ -323,9 +324,30 @@ func (s *Server) vodMediaSource(r *http.Request, p *principal, sess *playSession
 			st.IsDefault = st.Index == audio
 		case "Subtitle":
 			st.IsDefault = st.Index == subtitle
-			if st.IsTextSubtitleStream {
+			sq := url.Values{"ApiKey": {p.Session.Token}, "PlaySessionId": {sess.ID}}
+			codec := strings.ToLower(st.Codec)
+			switch {
+			case directPlay && profile.subtitleMethod(codec, "Embed", container):
+				// The player has the file and reads the track from it, as
+				// on the server: nothing to extract and wait for.
+				st.DeliveryMethod = "Embed"
+			case !st.IsTextSubtitleStream:
+				// mediastorm cannot burn subtitles in. A picture track goes
+				// to a player that takes it embedded (direct play, above),
+				// PGS also as a .sup file to one that renders it (jellyfin-web
+				// draws it on a canvas); for anything else it is dropped
+				// rather than promised as Encode, which makes Android TV
+				// restart playback for nothing.
+				if (codec == "hdmv_pgs_subtitle" || codec == "pgssub") && profile.subtitleMethod(codec, "External", "") {
+					st.Codec = "pgssub"
+					st.DeliveryMethod = "External"
+					st.DeliveryURL = fmt.Sprintf("/Videos/%s/%s/Subtitles/%d/0/Stream.sup?%s", sess.ItemID, sess.MediaSourceID, st.Index, sq.Encode())
+					st.SupportsExternalStream = true
+				} else {
+					st.DeliveryMethod = "Drop"
+				}
+			default:
 				st.DeliveryMethod = "External"
-				sq := url.Values{"ApiKey": {p.Session.Token}, "PlaySessionId": {sess.ID}}
 				// As on the server, the URL's extension names the delivered
 				// format: ASS/SSA go out as ASS to clients that render it
 				// (jellyfin-web picks libass from the codec), every other text
@@ -346,8 +368,6 @@ func (s *Server) vodMediaSource(r *http.Request, p *principal, sess *playSession
 				st.DeliveryURL = fmt.Sprintf("/Videos/%s/%s/Subtitles/%d/0/Stream.%s?%s", sess.ItemID, sess.MediaSourceID, st.Index, ext, sq.Encode())
 				st.SupportsExternalStream = true
 				st.IsExternal = false
-			} else {
-				st.DeliveryMethod = "Encode"
 			}
 		}
 	}
@@ -393,7 +413,7 @@ func (s *Server) vodMediaSource(r *http.Request, p *principal, sess *playSession
 		source.DefaultSubtitleStreamIndex = intPtr(subtitle)
 	}
 	source.HasSegments = mightHaveSegments(sess, probe)
-	if len(reasons) == 0 && s.directPlayAllowed(r, status, req, probe.videoCodec(), audio) {
+	if directPlay {
 		source.SupportsDirectPlay = true
 		// As on the server, a client that disallows direct streams or
 		// video stream copy gets neither.
