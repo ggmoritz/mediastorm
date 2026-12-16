@@ -280,3 +280,19 @@ func done(w http.ResponseWriter) {
 	w.Header().Set("Content-Length", "0")
 	w.WriteHeader(http.StatusOK)
 }
+
+// one makes JSON carry the element as an object instead of a list.
+func (n *node) one() *node {
+	n.single = true
+	return n
+}
+
+func (n *node) unset(name string) *node {
+	for i := range n.attrs {
+		if n.attrs[i].name == name {
+			n.attrs = append(n.attrs[:i], n.attrs[i+1:]...)
+			break
+		}
+	}
+	return n
+}

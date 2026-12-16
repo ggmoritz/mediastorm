@@ -16,6 +16,10 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 	c := container().set("allowSync", false).set("identifier", libraryID)
 	all := s.sections(r)
 	for _, key := range strings.Split(pathVar(r, "ids"), ",") {
+		if col, ok := s.findCollection(r, key); ok {
+			c.add(s.collectionNode(col, s.collectionHome(r, col), s.members(r, col)))
+			continue
+		}
 		guid, ok := s.guid(key)
 		if !ok {
 			continue
@@ -36,6 +40,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 		}
 		sec := s.sectionOf(r, all, it)
 		n := s.metadata(it, view{section: sec, rich: true, sources: sources, req: r})
+		n.opt("userRating", s.store.rating(who(r).Profile.ID, guid))
 		s.extraParts(r, n, it, all)
 		c.add(n)
 		if sec.num != 0 {
@@ -49,15 +54,45 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 	reply(w, r, c)
 }
 
+// onDeck picks the episode a show goes on with: the one played last if it was
+// not finished, the first unwatched one after it, or the first.
+func onDeck(eps []dto.BaseItemDto) (dto.BaseItemDto, bool) {
+	last := -1
+	for i, ep := range eps {
+		count, at, offset := played(ep)
+		if count == 0 && offset == 0 {
+			continue
+		}
+		if last < 0 {
+			last = i
+		} else if _, newest, _ := played(eps[last]); at >= newest {
+			last = i
+		}
+	}
+	if last >= 0 {
+		if _, _, offset := played(eps[last]); offset > 0 {
+			return eps[last], true
+		}
+	}
+	for _, ep := range eps[last+1:] {
+		if unwatched(ep) {
+			return ep, true
+		}
+	}
+	if last < 0 && len(eps) > 0 {
+		return eps[0], true
+	}
+	return dto.BaseItemDto{}, false
+}
+
 // extraParts adds what a detail page asks for by parameter.
 func (s *Server) extraParts(r *http.Request, n *node, it dto.BaseItemDto, all []section) {
 	if flag(r, "includeMarkers") && (it.Type == dto.KindMovie || it.Type == dto.KindEpisode) {
 		n.add(s.markers(r, it.ID)...)
 	}
 	if flag(r, "includeOnDeck") && it.Type == dto.KindSeries {
-		var next dto.QueryResult[dto.BaseItemDto]
-		if err := s.core(r, http.MethodGet, "/shows/nextup", url.Values{"SeriesId": {it.ID}, "Limit": {"1"}}, nil, &next); err == nil && len(next.Items) > 0 {
-			ep := s.metadata(next.Items[0], view{section: s.sectionOf(r, all, next.Items[0])})
+		if next, ok := onDeck(s.episodes(r, it)); ok {
+			ep := s.metadata(next, view{section: s.sectionOf(r, all, next), req: r})
 			ep.single = true
 			deck := el("OnDeck").add(ep)
 			deck.single = true

@@ -5,7 +5,9 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"time"
 
+	"novastream/internal/jellyfinbridge/dto"
 	"novastream/models"
 )
 
@@ -154,4 +156,62 @@ func (c *Controller) ItemHome(profileID, id string) (ItemHome, bool) {
 		return ItemHome{View: deriveID(refView, profileID+":"+viewRecordings), File: true}, true
 	}
 	return ItemHome{}, true
+}
+
+// LocalItem finds the file a local library has of a movie or episode. History
+// knows titles by their catalog identity, which a file shares.
+func (c *Controller) LocalItem(ctx context.Context, caller Caller, id string) (string, bool) {
+	srv := c.coreServer()
+	if srv == nil {
+		return "", false
+	}
+	ref, ok := srv.ids.get(id)
+	if !ok {
+		return "", false
+	}
+	key := ""
+	switch ref.Kind {
+	case refMovie:
+		key = "movie|" + titleFromRef(ref).source()
+	case refEpisode:
+		key = "episode|" + strings.ToLower(ref.Source)
+	default:
+		return "", false
+	}
+	local, ok := srv.localIndex(ctx, &principal{Session: caller.Session, Profile: caller.Profile})[key]
+	return local, ok
+}
+
+type localIndexEntry struct {
+	at    time.Time
+	items map[string]string // identity -> item ID
+}
+
+// localIndex maps the identities of a profile's local movies and episodes to
+// their item IDs, every episode of a file that holds several its own.
+func (s *Server) localIndex(ctx context.Context, p *principal) map[string]string {
+	if v, ok := s.localIDs.Load(p.Profile.ID); ok && time.Since(v.(localIndexEntry).at) < viewCacheTTL {
+		return v.(localIndexEntry).items
+	}
+	items := map[string]string{}
+	add := func(list []dto.BaseItemDto) {
+		for _, it := range list {
+			if ref, ok := s.ids.get(it.ID); ok {
+				if kind, id, ok := localProgressIdentity(ref); ok && items[kind+"|"+id] == "" {
+					items[kind+"|"+id] = it.ID
+				}
+			}
+		}
+	}
+	for _, lib := range s.localLibraries(ctx, p) {
+		for _, g := range s.localLibraryGroups(ctx, p, lib.ID) {
+			if lib.Type == "show" {
+				add(s.localEpisodeItems(nil, lib.ID, g, -1, true))
+			} else if it, ok := s.localMovieItem(nil, lib.ID, g); ok {
+				add([]dto.BaseItemDto{it})
+			}
+		}
+	}
+	s.localIDs.Store(p.Profile.ID, localIndexEntry{time.Now(), items})
+	return items
 }

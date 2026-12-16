@@ -91,6 +91,7 @@ type Server struct {
 	// chapters holds the chapters of the stream last probed per profile
 	// and item (chapterSet).
 	chapters sync.Map
+	localIDs sync.Map // profile -> localIndexEntry
 	// durations holds the length of the stream last played per profile and
 	// item (knownDuration), for progress reports without a live session.
 	durations sync.Map

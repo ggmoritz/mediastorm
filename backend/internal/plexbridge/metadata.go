@@ -397,6 +397,14 @@ func (s *Server) guid(key string) (string, bool) {
 // sourcesOf lists an item's versions, with their streams when they are known
 // without searching for the title.
 func (s *Server) sourcesOf(r *http.Request, it dto.BaseItemDto) []dto.MediaSourceInfo {
+	sources := s.knownSources(r, it)
+	for i := range sources {
+		s.store.tracks(who(r).Profile.ID, mediaKey(it.ID, sources, i)).apply(&sources[i])
+	}
+	return sources
+}
+
+func (s *Server) knownSources(r *http.Request, it dto.BaseItemDto) []dto.MediaSourceInfo {
 	if it.Type != dto.KindMovie && it.Type != dto.KindEpisode && it.Type != dto.KindVideo {
 		return nil
 	}

@@ -61,8 +61,9 @@ var orderings = []ordering{
 	{"year", "Year", "desc", func(a, b dto.BaseItemDto) int {
 		return cmp.Compare(deref(a.ProductionYear), deref(b.ProductionYear))
 	}},
-	{"originallyAvailableAt", "Release Date", "desc", func(a, b dto.BaseItemDto) int {
-		return cmp.Or(cmp.Compare(when(a.PremiereDate), when(b.PremiereDate)), cmp.Compare(deref(a.ProductionYear), deref(b.ProductionYear)))
+	{"originallyAvailableAt", "Release Date", "desc", func(a, b dto.BaseItemDto) int { // episodes without dates by number
+		return cmp.Or(cmp.Compare(when(a.PremiereDate), when(b.PremiereDate)), cmp.Compare(deref(a.ProductionYear), deref(b.ProductionYear)),
+			cmp.Compare(deref(a.ParentIndexNumber), deref(b.ParentIndexNumber)), cmp.Compare(deref(a.IndexNumber), deref(b.IndexNumber)))
 	}},
 	{"rating", "Critic Rating", "desc", func(a, b dto.BaseItemDto) int { return cmp.Compare(number(a.CriticRating), number(b.CriticRating)) }},
 	{"audienceRating", "Audience Rating", "desc", func(a, b dto.BaseItemDto) int {
@@ -195,6 +196,9 @@ var fields = []field{
 	{"firstCharacter", "First Letter", "string", false, func(it dto.BaseItemDto) []string { return []string{firstLetter(it)} }},
 	{"viewCount", "Plays", "integer", false, func(it dto.BaseItemDto) []string {
 		n, _, _ := played(it)
+		if it.Type == dto.KindSeries {
+			n = max(n, leavesSeen(it, false))
+		}
 		return []string{strconv.Itoa(n)}
 	}},
 	{"audienceRating", "Audience Rating", "integer", false, func(it dto.BaseItemDto) []string {
@@ -209,8 +213,47 @@ var fields = []field{
 	{"originallyAvailableAt", "Release Date", "date", false, func(it dto.BaseItemDto) []string { return []string{text(when(it.PremiereDate))} }},
 }
 
+// queryFields filter lists like fields, but apps do not offer them: the real
+// server's rows use them.
+var queryFields = []field{
+	{"viewOffset", "Progress", "integer", false, func(it dto.BaseItemDto) []string {
+		_, _, offset := played(it)
+		return []string{text(offset / 10000)}
+	}},
+	{"viewedOrInProgressLeafCount", "Played or Begun", "integer", false, func(it dto.BaseItemDto) []string {
+		return []string{strconv.Itoa(leavesSeen(it, true))}
+	}},
+}
+
+// leavesSeen counts the episodes of a show that were played, with begunToo
+// also a show of which an episode is only begun; anything else counts 1 if
+// it was played (or begun).
+func leavesSeen(it dto.BaseItemDto, begunToo bool) int {
+	count, at, offset := played(it)
+	if it.Type != dto.KindSeries && it.Type != dto.KindSeason {
+		if count > 0 || begunToo && offset > 0 {
+			return 1
+		}
+		return 0
+	}
+	total := deref(it.RecursiveItemCount)
+	if total == 0 {
+		total = deref(it.EpisodeCount)
+	}
+	seen := 0
+	if u := it.UserData; u != nil && u.UnplayedItemCount != nil {
+		seen = max(total-*u.UnplayedItemCount, 0)
+	} else if u != nil && u.Played {
+		seen = total
+	}
+	if seen == 0 && begunToo && (at > 0 || offset > 0) {
+		seen = 1
+	}
+	return seen
+}
+
 func findField(key string) (field, bool) {
-	for _, f := range fields {
+	for _, f := range append(fields[:len(fields):len(fields)], queryFields...) {
 		if f.key == key {
 			return f, true
 		}

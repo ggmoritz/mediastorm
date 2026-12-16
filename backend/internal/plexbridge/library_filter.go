@@ -130,6 +130,38 @@ func (s *Server) filter(items []dto.BaseItemDto, q url.Values) []dto.BaseItemDto
 	})
 }
 
+// categories are tiles of a library's genres with a picture from each.
+func (s *Server) categories(w http.ResponseWriter, r *http.Request, sec section) {
+	items, err := s.sectionItems(r, sec, "")
+	if err != nil {
+		failWith(w, err)
+		return
+	}
+	art := map[string]string{}
+	var names []string
+	for _, it := range items {
+		for _, g := range it.Genres {
+			old, known := art[g]
+			if !known {
+				names = append(names, g)
+			}
+			if old == "" {
+				art[g] = s.metadata(it, view{}).str("art")
+			}
+		}
+	}
+	slices.SortFunc(names, func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) })
+	c := s.secondary(sec, "")
+	for _, g := range names {
+		d := el("Directory").set("type", "directory").set("key", sec.path()+"/all?genre="+text(s.ids.num("genre:"+strings.ToLower(g)))).set("title", g)
+		if art[g] != "" {
+			d.set("thumb", "/photo/:/transcode?width=2560&height=1440&url="+url.QueryEscape(art[g]))
+		}
+		c.add(d)
+	}
+	reply(w, r, c)
+}
+
 func (s *Server) secondary(sec section, title string) *node {
 	return container().set("allowSync", false).set("art", "/:/resources/"+sec.kind+"-fanart.jpg").set("content", "secondary").set("identifier", libraryID).
 		set("thumb", "/:/resources/"+sec.kind+".png").set("title1", sec.title).opt("title2", title).set("viewGroup", "secondary")
@@ -139,7 +171,7 @@ func (s *Server) filterNodes(sec section) []*node {
 	var out []*node
 	for _, f := range fields {
 		if f.listed || f.key == "unwatched" && sec.kind == "movie" || f.key == "unwatchedLeaves" && sec.kind == "show" {
-			out = append(out, el("Directory").set("filter", f.key).set("filterType", f.kind).set("key", sec.path()+"/"+f.key).set("title", f.title).set("type", "filter"))
+			out = append(out, el("Filter").set("filter", f.key).set("filterType", f.kind).set("key", sec.path()+"/"+f.key).set("title", f.title).set("type", "filter"))
 		}
 	}
 	return out
@@ -170,16 +202,33 @@ func (s *Server) handleValues(w http.ResponseWriter, r *http.Request) {
 	what := pathVar(r, "what")
 	switch what {
 	case "filters":
-		reply(w, r, s.secondary(sec, "").add(s.filterNodes(sec)...))
+		list := s.filterNodes(sec)
+		for _, n := range list {
+			n.xml, n.json = "Directory", "Directory"
+		}
+		reply(w, r, s.secondary(sec, "").add(list...))
 		return
 	case "sorts":
 		reply(w, r, s.secondary(sec, "").add(sortNodes(sec)...))
 		return
 	case "collections", "collection":
-		reply(w, r, s.pageInfo(w, r, s.sectionHead(sec, "Collections"), 0, 0))
+		s.handleSectionCollections(w, r)
 		return
 	case "onDeck":
 		s.sectionHub(w, r, sec, "continue")
+		return
+	case "categories":
+		s.categories(w, r, sec)
+		return
+	case "folder":
+		// mediastorm's libraries have no folders to browse: the titles.
+		items, err := s.sectionItems(r, sec, "")
+		if err != nil {
+			failWith(w, err)
+			return
+		}
+		arrange(items, "titleSort")
+		s.page(w, r, s.sectionHead(sec, "By Folder"), items, func(dto.BaseItemDto) view { return view{section: sec} })
 		return
 	}
 	f, ok := findField(what)

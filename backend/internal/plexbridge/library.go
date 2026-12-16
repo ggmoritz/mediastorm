@@ -1,6 +1,7 @@
 package plexbridge
 
 import (
+	"cmp"
 	"log"
 
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gorilla/mux"
 
@@ -197,11 +199,6 @@ func (s *Server) handleAll(w http.ResponseWriter, r *http.Request) {
 		reply(w, r, s.pageInfo(w, r, s.sectionHead(sec, "All"), 0, 0))
 		return
 	}
-	items, err := s.sectionItems(r, sec, kind)
-	if err != nil {
-		failWith(w, err)
-		return
-	}
 	q := r.URL.Query()
 	switch pathVar(r, "list") {
 	case "unwatched":
@@ -211,18 +208,142 @@ func (s *Server) handleAll(w http.ResponseWriter, r *http.Request) {
 	case "recentlyAdded":
 		q.Set("sort", "addedAt:desc")
 	}
-	items = s.filter(items, q)
-	order := q.Get("sort")
-	if order == "" {
-		order = "titleSort"
+	items, err := s.listed(r, sec, q)
+	if err != nil {
+		failWith(w, err)
+		return
 	}
-	arrange(items, order)
+	order := cmp.Or(q.Get("sort"), "titleSort")
 	title := "All Movies"
 	if sec.kind == "show" {
 		title = "All Shows"
 	}
 	c := s.sectionHead(sec, title).set("viewGroup", sec.kind)
+	if flag(r, "includeMeta") {
+		c.add(s.describe(sec, kind, order))
+	}
 	s.page(w, r, c, items, func(it dto.BaseItemDto) view { return view{section: sec} })
+}
+
+// listed is a section's list with a query's filters and order.
+func (s *Server) listed(r *http.Request, sec section, q url.Values) ([]dto.BaseItemDto, error) {
+	kind := q.Get("type")
+	items, err := s.sectionItems(r, sec, kind)
+	if err != nil {
+		return nil, err
+	}
+	if sec.kind == "show" && (kind == "" || kind == "2") && asksForViews(q) {
+		items = s.withEpisodeViews(r, sec, items)
+	}
+	items = s.filter(items, q)
+	arrange(items, cmp.Or(q.Get("sort"), "titleSort"))
+	return items, nil
+}
+
+// asksForViews: a query filters or sorts by what was watched when.
+func asksForViews(q url.Values) bool {
+	for name, v := range q {
+		key := strings.TrimRight(name, "!<>=")
+		if name == "sort" && strings.Contains(strings.Join(v, ","), "lastViewedAt") || slices.Contains([]string{"lastViewedAt", "viewCount", "viewedOrInProgressLeafCount"}, key) {
+			return true
+		}
+	}
+	return false
+}
+
+// withEpisodeViews adds to shows what their episodes tell: when one was last
+// played and whether one is begun. The core's shows only count what is left.
+func (s *Server) withEpisodeViews(r *http.Request, sec section, shows []dto.BaseItemDto) []dto.BaseItemDto {
+	eps, _ := s.sectionItems(r, sec, "4")
+	type views struct {
+		at    int64
+		begun bool
+	}
+	of := map[string]views{}
+	for _, ep := range eps {
+		_, at, offset := played(ep)
+		v := of[ep.SeriesID]
+		v.at, v.begun = max(v.at, at), v.begun || offset > 0
+		of[ep.SeriesID] = v
+	}
+	out := slices.Clone(shows)
+	for i, it := range out {
+		v, ok := of[it.ID]
+		if !ok {
+			continue
+		}
+		var u dto.UserItemData
+		if it.UserData != nil {
+			u = *it.UserData
+		}
+		if v.at > when(u.LastPlayedDate) {
+			t := time.Unix(v.at, 0)
+			u.LastPlayedDate = &t
+		}
+		if v.begun && u.PlaybackPositionTicks == 0 {
+			u.PlaybackPositionTicks = 1 // a show's own position is never shown
+		}
+		out[i].UserData = &u
+	}
+	return out
+}
+
+// operators are the comparisons each type of field has.
+var operators = []struct {
+	kind string
+	ops  [][2]string
+}{
+	{"tag", [][2]string{{"=", "is"}, {"!=", "is not"}}},
+	{"integer", [][2]string{{"=", "is"}, {"!=", "is not"}, {">>=", "is greater than"}, {"<<=", "is less than"}}},
+	{"string", [][2]string{{"=", "contains"}, {"!=", "does not contain"}, {"==", "is"}, {"!==", "is not"}, {"<=", "begins with"}, {">=", "ends with"}}},
+	{"boolean", [][2]string{{"=", "is true"}, {"!=", "is false"}}},
+	{"date", [][2]string{{"<<=", "is before"}, {">>=", "is after"}}},
+}
+
+// describe tells an app how the list can be filtered and sorted.
+func (s *Server) describe(sec section, kind, order string) *node {
+	types := []struct{ number, name, title string }{{"1", "movie", "Movies"}}
+	if sec.kind == "show" {
+		types = []struct{ number, name, title string }{{"2", "show", "TV Shows"}, {"3", "season", "Seasons"}, {"4", "episode", "Episodes"}}
+	}
+	active := slices.IndexFunc(types, func(t struct{ number, name, title string }) bool { return t.number == kind })
+	meta := el("Meta").one()
+	for i, t := range types {
+		n := el("Type").set("key", sec.path()+"/all?type="+t.number).set("type", t.name).set("title", t.title).set("active", i == max(active, 0))
+		n.add(s.filterNodes(sec)...)
+		by, desc := strings.CutSuffix(order, ":desc")
+		for _, so := range sortNodes(sec) {
+			so.xml, so.json = "Sort", "Sort"
+			if i == max(active, 0) && so.str("key") == strings.TrimSuffix(by, ":asc") {
+				dir := "asc"
+				if desc {
+					dir = "desc"
+				}
+				so.set("active", true).set("activeDirection", dir)
+			}
+			n.add(so)
+		}
+		for _, f := range fields {
+			if f.key == "firstCharacter" || f.key == "unwatchedLeaves" && sec.kind == "movie" || f.key == "unwatched" && sec.kind == "show" {
+				continue
+			}
+			ft := f.kind
+			if f.listed && ft == "string" {
+				ft = "tag"
+			}
+			n.add(el("Field").set("key", f.key).set("title", f.title).set("type", ft))
+		}
+		meta.add(n)
+	}
+	meta.add(el("Type").set("key", sec.path()+"/folder").set("type", "folder").set("title", "Folders").set("active", false))
+	for _, o := range operators {
+		n := el("FieldType").set("type", o.kind)
+		for _, op := range o.ops {
+			n.add(el("Operator").set("key", op[0]).set("title", op[1]))
+		}
+		meta.add(n)
+	}
+	return meta
 }
 
 // page fills a container with the requested part of a list.

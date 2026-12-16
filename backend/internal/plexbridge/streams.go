@@ -240,7 +240,7 @@ func (s *Server) stream(partKey string, st dto.MediaStream, src dto.MediaSourceI
 		n.opt("forced", st.IsForced).opt("hearingImpaired", st.IsHearingImpaired)
 		common()
 		n.opt("title", st.Title)
-		if st.IsTextSubtitleStream {
+		if st.IsExternal {
 			n.set("key", "/library/streams/"+n.str("id"))
 		}
 		title = lang.name
