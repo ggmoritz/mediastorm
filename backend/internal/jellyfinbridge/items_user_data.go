@@ -115,6 +115,21 @@ func (s *Server) handlePlayed(played bool) http.HandlerFunc {
 	}
 }
 
+// markAlsoHeld marks the later episodes of a file listed once, numbered 5-6,
+// as the first: other bridges list them on their own.
+func (s *Server) markAlsoHeld(ctx context.Context, p *principal, ref itemRef, played bool) {
+	for _, n := range s.localEpisodesAlsoHeld(ctx, p, ref) {
+		later := ref
+		later.Ctx.Episode, later.Ctx.Name = n, ""
+		if mediaType, id, ok := localProgressIdentity(later); ok {
+			_, _ = s.deps.History.UpdateWatchHistory(p.Profile.ID, models.WatchHistoryUpdate{
+				MediaType: mediaType, ItemID: id, Watched: &played, ExternalIDs: ref.Ctx.ExternalIDs,
+				SeasonNumber: ref.Ctx.Season, EpisodeNumber: n, SeriesName: ref.Ctx.SeriesName,
+			})
+		}
+	}
+}
+
 func (s *Server) markPlayed(ctx context.Context, p *principal, ref itemRef, played bool) {
 	if ref.Kind == refRecording {
 		// Recordings keep their own watched state (for "keep until watched").
@@ -143,6 +158,7 @@ func (s *Server) markPlayed(ctx context.Context, p *principal, ref itemRef, play
 				u.SeasonNumber, u.EpisodeNumber, u.SeriesName = ref.Ctx.Season, ref.Ctx.Episode, ref.Ctx.SeriesName
 			}
 			update(u)
+			s.markAlsoHeld(ctx, p, ref, played)
 		}
 	case refEpisode:
 		series := seriesInfoFromSeasonRef(ref)

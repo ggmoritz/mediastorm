@@ -101,6 +101,7 @@ type LocalMediaItem struct {
 	DetectedYear     int                    `json:"detectedYear,omitempty"`
 	SeasonNumber     int                    `json:"seasonNumber,omitempty"`
 	EpisodeNumber    int                    `json:"episodeNumber,omitempty"`
+	EpisodeNumberEnd int                    `json:"episodeNumberEnd,omitempty"` // last episode of a file holding several ("S01E05-E06"), from its name
 	Confidence       float64                `json:"confidence"`
 	MatchStatus      LocalMediaMatchStatus  `json:"matchStatus"`
 	MatchedTitleID   string                 `json:"matchedTitleId,omitempty"`
@@ -114,6 +115,7 @@ type LocalMediaItem struct {
 	EpisodeTitle     string                 `json:"episodeTitle,omitempty"`
 	EpisodeOverview  string                 `json:"episodeOverview,omitempty"`
 	EpisodeImage     *Image                 `json:"episodeImage,omitempty"`
+	LaterEpisodes    []LocalMediaEpisode    `json:"laterEpisodes,omitempty"` // the episodes after the first of such a file
 	Probe            *LocalMediaProbe       `json:"probe,omitempty"`
 	SizeBytes        int64                  `json:"sizeBytes"`
 	ModifiedAt       *time.Time             `json:"modifiedAt,omitempty"`
@@ -125,6 +127,14 @@ type LocalMediaItem struct {
 	SourceName       string                 `json:"sourceName"`
 	SourceServerName string                 `json:"sourceServerName,omitempty"`
 	VersionLabel     string                 `json:"versionLabel,omitempty"`
+}
+
+// LocalMediaEpisode is one episode of a file that holds several.
+type LocalMediaEpisode struct {
+	EpisodeNumber   int    `json:"episodeNumber"`
+	EpisodeTitle    string `json:"episodeTitle,omitempty"`
+	EpisodeOverview string `json:"episodeOverview,omitempty"`
+	EpisodeImage    *Image `json:"episodeImage,omitempty"`
 }
 
 type LocalMediaItemListQuery struct {

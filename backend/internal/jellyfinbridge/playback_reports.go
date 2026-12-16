@@ -219,6 +219,9 @@ func (s *Server) recordProgress(ctx context.Context, p *principal, itemID string
 	if _, err := s.deps.History.UpdatePlaybackProgressContext(ctx, p.Profile.ID, update); err != nil {
 		log.Printf("[jellyfin-bridge] progress for %s: %v", ref.Source, err)
 	}
+	if ended && update.PercentWatched >= 90 { // as watched as the history counts it
+		s.markAlsoHeld(ctx, p, ref, true)
+	}
 	s.invalidateUserState(p.Profile.ID)
 }
 

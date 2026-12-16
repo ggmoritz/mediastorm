@@ -376,6 +376,14 @@ func (s *Service) enrichEpisodeMetadata(ctx context.Context, items []models.Loca
 				item.EpisodeOverview = info.overview
 				item.EpisodeImage = info.image
 			}
+			item.EpisodeNumberEnd, item.LaterEpisodes = episodeNumberEnd(*item), nil
+			for n := item.EpisodeNumber + 1; n <= item.EpisodeNumberEnd; n++ {
+				later := models.LocalMediaEpisode{EpisodeNumber: n}
+				if info, ok := episodeMap[fmt.Sprintf("%d:%d", item.SeasonNumber, n)]; ok {
+					later.EpisodeTitle, later.EpisodeOverview, later.EpisodeImage = info.title, info.overview, info.image
+				}
+				item.LaterEpisodes = append(item.LaterEpisodes, later)
+			}
 		}
 	}
 }

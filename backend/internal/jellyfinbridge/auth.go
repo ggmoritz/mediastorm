@@ -169,6 +169,9 @@ type principal struct {
 	Session models.Session
 	Profile models.User
 	Client  clientInfo
+	// onePerEpisode: another bridge's caller that lists a file holding
+	// several episodes once per episode (Caller.OneItemPerEpisode).
+	onePerEpisode bool
 }
 
 type principalKey struct{}
