@@ -1,0 +1,157 @@
+package jellyfinbridge
+
+import (
+	"context"
+	"log"
+	"net/http"
+	"strings"
+
+	"novastream/models"
+)
+
+// The bridge is also the core of other bridges (plexbridge): they authenticate
+// their own clients and translate, while libraries, access rules, playback and
+// watch state stay in one place and behave the same in every app.
+
+// Caller is a client another bridge has authenticated.
+type Caller struct {
+	Session  models.Session
+	Profile  models.User
+	Client   string
+	Device   string
+	DeviceID string
+	Version  string
+	// OneItemPerEpisode lists a file that holds several episodes once per
+	// episode, as Plex does; Jellyfin lists it once, numbered 5-6.
+	OneItemPerEpisode bool
+}
+
+type callerKey struct{}
+
+// callerPrincipal is the caller ServeAs vouches for. Only this package can
+// put one into a context.
+func callerPrincipal(r *http.Request) (*principal, bool) {
+	p, ok := r.Context().Value(callerKey{}).(*principal)
+	return p, ok
+}
+
+// ServeAs answers a Jellyfin API request in-process on behalf of caller.
+func (s *Server) ServeAs(w http.ResponseWriter, r *http.Request, caller Caller) {
+	p := &principal{Session: caller.Session, Profile: caller.Profile, Client: clientInfo{
+		Client: caller.Client, Device: caller.Device, DeviceID: caller.DeviceID, Version: caller.Version,
+		Token: caller.Session.Token,
+	}, onePerEpisode: caller.OneItemPerEpisode}
+	s.coreOnce.Do(func() { s.coreHandler = lowercasePath(s.router()) })
+	s.coreHandler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, p)))
+}
+
+// ServeAs answers on behalf of another bridge's caller. It works while the
+// Jellyfin listener is off: the server then runs without one.
+func (c *Controller) ServeAs(w http.ResponseWriter, r *http.Request, caller Caller) {
+	srv := c.coreServer()
+	if srv == nil {
+		http.Error(w, "not ready", http.StatusServiceUnavailable)
+		return
+	}
+	srv.ServeAs(w, r, caller)
+}
+
+// Seasons counts a show's seasons, all and those besides its specials, when
+// that is known without asking the metadata services: for a local show from
+// its files, for another once its details were read.
+func (c *Controller) Seasons(ctx context.Context, caller Caller, id string) (all, numbered int, ok bool) {
+	srv := c.coreServer()
+	if srv == nil {
+		return 0, 0, false
+	}
+	ref, ok := srv.ids.get(id)
+	if !ok {
+		return 0, 0, false
+	}
+	switch ref.Kind {
+	case refLocalSeries:
+		g, ok := srv.findLocalGroup(ctx, &principal{Session: caller.Session, Profile: caller.Profile}, ref.Ctx.Extra, ref.Ctx.ViewKey)
+		if !ok {
+			return 0, 0, false
+		}
+		for _, season := range g.Seasons {
+			all++
+			if season.SeasonNumber > 0 {
+				numbered++
+			}
+		}
+		return all, numbered, all > 0
+	case refSeries:
+		if tally, ok := srv.seasons.Load(normalizeID(id)); ok {
+			return tally.(seasonTally).all, tally.(seasonTally).numbered, true
+		}
+	}
+	return 0, 0, false
+}
+
+func (c *Controller) coreServer() *Server {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.server != nil {
+		return c.server
+	}
+	if c.idle != nil || c.deps == nil {
+		return c.idle
+	}
+	var cfg = c.running
+	if c.deps.Settings != nil {
+		if current, err := c.deps.Settings(); err == nil {
+			cfg = current
+		}
+	}
+	if c.ensureID != nil {
+		if withID, err := c.ensureID(); err != nil {
+			log.Printf("[jellyfin-bridge] could not persist server id: %v", err)
+		} else if strings.TrimSpace(withID.ServerID) != "" {
+			cfg.ServerID = withID.ServerID
+		}
+	}
+	c.idle = New(*c.deps, cfg)
+	return c.idle
+}
+
+// dropIdleLocked ends the listener-less server; both would write the same
+// files.
+func (c *Controller) dropIdleLocked(ctx context.Context) {
+	if c.idle == nil {
+		return
+	}
+	if err := c.idle.Shutdown(ctx); err != nil {
+		log.Printf("[jellyfin-bridge] shutdown: %v", err)
+	}
+	c.idle = nil
+}
+
+// ItemHome describes where an item lives.
+type ItemHome struct {
+	// View is the ID of the only library holding the item ("": any library
+	// of its type lists it).
+	View string
+	// File: the item is a file with known contents; asking for its playback
+	// information searches and downloads nothing.
+	File bool
+}
+
+// ItemHome looks an item ID up for a profile.
+func (c *Controller) ItemHome(profileID, id string) (ItemHome, bool) {
+	srv := c.coreServer()
+	if srv == nil {
+		return ItemHome{}, false
+	}
+	ref, ok := srv.ids.get(id)
+	if !ok {
+		return ItemHome{}, false
+	}
+	switch ref.Kind {
+	case refLocal, refLocalSeries, refLocalSeason:
+		return ItemHome{View: deriveID(refView, profileID+":"+localViewPrefix+ref.Ctx.Extra), File: ref.Kind == refLocal}, true
+	case refRecording:
+		return ItemHome{View: deriveID(refView, profileID+":"+viewRecordings), File: true}, true
+	}
+	return ItemHome{}, true
+}

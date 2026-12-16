@@ -97,7 +97,7 @@ type Server struct {
 	// stopped holds items stopped from Active Streams (profile|item -> time).
 	stopped      sync.Map
 	seriesCounts sync.Map // profile|series GUID -> seriesCount
-	seasons      sync.Map // series GUID -> seasons with aired episodes (int)
+	seasons      sync.Map // series GUID -> seasonTally
 	states       userStateCache
 	proxies      []*net.IPNet
 	// capabilities holds what each token's client reported with
@@ -107,6 +107,10 @@ type Server struct {
 	// userConfigs holds the user configuration Jellyfin clients saved per
 	// profile (see userconfig.go).
 	userConfigs *prefsStore
+
+	// coreHandler answers other bridges (ServeAs).
+	coreOnce    sync.Once
+	coreHandler http.Handler
 
 	httpSrv *http.Server
 	udp     *discoveryResponder
@@ -243,12 +247,16 @@ func (s *Server) Port() int { return s.cfg.Port }
 
 // Handler returns the bridge's root HTTP handler (exposed for tests).
 func (s *Server) Handler() http.Handler {
+	return s.withBasePath(s.cors(s.accessLog(s.webClient(lowercasePath(s.router())))))
+}
+
+func (s *Server) router() *mux.Router {
 	r := mux.NewRouter()
 	r.StrictSlash(false)
 	s.routes(r)
 	r.NotFoundHandler = http.HandlerFunc(s.notFound)
 	r.MethodNotAllowedHandler = http.HandlerFunc(s.notFound)
-	return s.withBasePath(s.cors(s.accessLog(s.webClient(lowercasePath(r)))))
+	return r
 }
 
 // Start begins listening. It returns once the listener is bound; serving

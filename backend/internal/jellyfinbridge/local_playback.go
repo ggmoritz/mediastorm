@@ -20,11 +20,11 @@ type localPlaybackResponse struct {
 
 func (s *Server) localPlaybackInfo(w http.ResponseWriter, r *http.Request, p *principal, itemID string, ref itemRef, req playbackInfoRequest) {
 	// A version picked in the client is another file of the same title.
-	fileID := ref.Source
+	fileID, part := localPart(ref.Source)
 	sourceID := s.mediaSourceID(p.Profile.ID, p.Client.DeviceID, itemID)
 	if want := normalizeID(req.MediaSourceID); want != "" && want != itemID && want != sourceID {
 		for _, f := range s.localFiles(r.Context(), p, ref) {
-			if deriveID(refLocal, f.ID) == want {
+			if deriveID(refLocal, localSource(f.ID, part)) == want {
 				fileID, sourceID = f.ID, want
 			}
 		}
@@ -122,12 +122,12 @@ func (s *Server) selectLocalTracks(ctx context.Context, p *principal, ref itemRe
 
 // localEpisodeCounts counts a show's episodes and those not watched; season
 // -1 means all.
-func localEpisodeCounts(u *userState, series seriesRef, g models.LocalMediaItemGroup, season int) (total, unplayed int) {
+func localEpisodeCounts(u *userState, series seriesRef, g models.LocalMediaItemGroup, season int, apart bool) (total, unplayed int) {
 	for _, sn := range g.Seasons {
 		if season >= 0 && sn.SeasonNumber != season {
 			continue
 		}
-		for _, ep := range localSeasonEpisodes(sn) {
+		for _, ep := range localSeasonEpisodes(sn, apart) {
 			total++
 			if season < 0 && sn.SeasonNumber == 0 {
 				continue // specials leave a series unwatched no more than in the catalog
@@ -145,7 +145,10 @@ func localEpisodeCounts(u *userState, series seriesRef, g models.LocalMediaItemG
 // fileID only that file counts (a version holding episode 5 alone watches
 // nothing more); without, the episode's longest file, as it is listed.
 func (s *Server) localEpisodesAlsoHeld(ctx context.Context, p *principal, ref itemRef, fileID string) []int {
-	if ref.Kind != refLocal || ref.Ctx.ViewKey == "" {
+	if ref.Kind != refLocal || ref.Ctx.ViewKey == "" || p.onePerEpisode {
+		return nil
+	}
+	if _, part := localPart(ref.Source); part > 0 {
 		return nil
 	}
 	end := ref.Ctx.Episode
