@@ -14,6 +14,7 @@ import (
 	"novastream/handlers"
 	"novastream/internal/importer"
 	"novastream/internal/jellyfinbridge"
+	"novastream/internal/plexbridge"
 	"novastream/models"
 	"novastream/services/trackselect"
 )
@@ -281,6 +282,23 @@ func (app *serverApp) registerAccountMediaAndShareRoutes() {
 			if err := app.jellyfinBridge.Apply(app.settings.JellyfinBridge); err == nil {
 				fmt.Printf("🪼 Jellyfin bridge listening on port %d\n", app.jellyfinBridge.Status().Port)
 			}
+		}
+
+		// Plex bridge: the same for Plex apps, translating for the Jellyfin
+		// bridge's core, whose own listener may be off.
+		app.plexBridge.Configure(plexbridge.Deps{
+			CacheDir: app.settings.Cache.Directory,
+			Core:     app.jellyfinBridge,
+			Sessions: app.sessionsService,
+			Users:    app.userService,
+			Accounts: app.accountsService,
+			Settings: func() (config.PlexBridgeSettings, error) {
+				current, err := app.cfgManager.Load()
+				return current.PlexBridge, err
+			},
+		})
+		if app.settings.PlexBridge.Enabled {
+			_ = app.plexBridge.Apply(app.settings.PlexBridge) // logged, shown on the admin page
 		}
 	}
 

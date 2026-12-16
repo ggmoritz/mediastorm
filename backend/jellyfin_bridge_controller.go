@@ -15,6 +15,7 @@ import (
 	"novastream/config"
 	"novastream/handlers"
 	"novastream/internal/jellyfinbridge"
+	"novastream/internal/plexbridge"
 	"novastream/internal/pool"
 	"novastream/models"
 	client_settings "novastream/services/client_settings"
@@ -160,6 +161,15 @@ func (a jellyfinBridgeController) Apply(cfg config.JellyfinBridgeSettings) error
 func (a jellyfinBridgeController) Status() handlers.JellyfinBridgeStatus {
 	st := a.c.Status()
 	return handlers.JellyfinBridgeStatus{Running: st.Running, Port: st.Port, ServerID: st.ServerID, Error: st.Error}
+}
+
+// plexBridgeController adapts the bridge controller to the admin API.
+type plexBridgeController struct{ c *plexbridge.Controller }
+
+func (a plexBridgeController) Apply(cfg config.PlexBridgeSettings) error { return a.c.Apply(cfg) }
+
+func (a plexBridgeController) Status() handlers.PlexBridgeStatus {
+	return handlers.PlexBridgeStatus(a.c.Status())
 }
 
 // bridgeWatchRooms hands the watch rooms to the Jellyfin bridge (SyncPlay)

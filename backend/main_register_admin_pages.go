@@ -11,12 +11,11 @@ import (
 	"novastream/handlers"
 	"novastream/internal/jellyfinbridge"
 	"novastream/internal/jellyfinweb"
+	"novastream/internal/plexbridge"
 	"novastream/services/numbersstation"
 
 	"golang.org/x/time/rate"
 )
-
-import ()
 
 func (app *serverApp) registerAdminPages() {
 	app.schedulerService.SetSimklClient(app.simklClient)
@@ -133,6 +132,10 @@ func (app *serverApp) registerAdminPages() {
 			return err == nil && s.JellyfinBridge.Enabled && s.JellyfinBridge.WebClientAutoUpdate
 		})
 	}
+	app.plexBridge = plexbridge.NewController()
+	plexBridgeAdmin := handlers.NewPlexBridgeAdmin(app.cfgManager, plexBridgeController{app.plexBridge}, app.userService)
+	app.r.HandleFunc("/admin/api/plex-bridge", app.adminUIHandler.RequireMasterAuth(plexBridgeAdmin.Get)).Methods(http.MethodGet)
+	app.r.HandleFunc("/admin/api/plex-bridge", app.adminUIHandler.RequireMasterAuth(plexBridgeAdmin.Put)).Methods(http.MethodPut)
 	app.r.HandleFunc("/admin/api/jellyfin-bridge", app.adminUIHandler.RequireMasterAuth(jellyfinBridgeAdmin.Get)).Methods(http.MethodGet)
 	app.r.HandleFunc("/admin/api/jellyfin-bridge", app.adminUIHandler.RequireMasterAuth(jellyfinBridgeAdmin.Put)).Methods(http.MethodPut)
 	app.r.HandleFunc("/admin/api/jellyfin-bridge/test", app.adminUIHandler.RequireMasterAuth(jellyfinBridgeAdmin.Test)).Methods(http.MethodPost)
