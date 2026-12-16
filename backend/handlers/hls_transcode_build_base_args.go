@@ -234,9 +234,17 @@ func (tr *transcodeRun) buildBaseArgs() {
 		tr.args = append(tr.args, "-output_ts_offset", fmt.Sprintf("%.3f", float64(tr.castSegmentStartNumber)*hlsSegmentDuration))
 	}
 
-	tr.args = append(tr.args,
-		"-map", tr.session.ProbeData.videoMapSpec(), // Map primary video stream
-	)
+	tr.burnSubtitle = ""
+	if tr.useWebEncodePlan {
+		tr.burnSubtitle = burnSubtitleInput(tr.session.ProbeData, tr.session.ClientCaps)
+	}
+	if tr.burnSubtitle != "" {
+		tr.args = append(tr.args, "-map", "[vburned]") // made below, with the encoder's filters
+	} else {
+		tr.args = append(tr.args,
+			"-map", tr.session.ProbeData.videoMapSpec(), // Map primary video stream
+		)
+	}
 
 	// Audio track selection
 	tr.mappedSpecificAudio = false

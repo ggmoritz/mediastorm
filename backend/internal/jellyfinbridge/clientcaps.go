@@ -35,6 +35,9 @@ type hlsClientCaps struct {
 	// MaxVideoBitrate caps the video bitrate of an encode (bit/s, from the
 	// client's MaxStreamingBitrate).
 	MaxVideoBitrate int64 `json:"maxVideoBitrate,omitempty"`
+	// BurnSubtitle is the picture subtitle (ffprobe stream index) to draw into
+	// the video, 0 for none. It takes an encode.
+	BurnSubtitle int `json:"burnSubtitle,omitempty"`
 }
 
 func splitCodecs(list string) []string {
@@ -228,7 +231,7 @@ func (s *Server) clientCapsFor(sess *playSession, status *playback.PrequeueStatu
 	cfg := s.settings()
 	forceVideo, forceAudio := cfg.VideoCopyOnly(), cfg.AudioCopyOnly()
 	bitrate := videoBitrateCap(bitrateStep(opts.maxBitrate))
-	if !forceVideo && !forceAudio && !opts.noAudioCopy && bitrate == 0 {
+	if !forceVideo && !forceAudio && !opts.noAudioCopy && bitrate == 0 && opts.burn == 0 {
 		if failed {
 			return `{"noVideoCopy":true}`
 		}
@@ -253,7 +256,7 @@ func (s *Server) clientCapsFor(sess *playSession, status *playback.PrequeueStatu
 		// AAC too: the audio is converted, not just kept to AAC.
 		copied.TSAudio, copied.FMP4Audio, copied.NoAudioCopy = nil, nil, true
 	}
-	copied.MaxVideoBitrate = bitrate
+	copied.MaxVideoBitrate, copied.BurnSubtitle = bitrate, opts.burn
 	raw, err := json.Marshal(copied)
 	if err != nil {
 		return ""

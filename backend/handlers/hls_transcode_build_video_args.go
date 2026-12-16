@@ -86,7 +86,9 @@ func (tr *transcodeRun) buildVideoArgs() {
 			if applyWebSeekPTSFilters {
 				vf = withWebSeekVideoPTSReset(vf)
 			}
-			if vf != "" {
+			if tr.burnSubtitle != "" {
+				tr.args = append(tr.args, "-filter_complex", burnSubtitleFilter(tr.session.ProbeData, tr.burnSubtitle, vf))
+			} else if vf != "" {
 				tr.args = append(tr.args, "-vf", vf)
 			}
 			tr.args = append(tr.args, tr.webEncodePlan.EncoderArgs...)

@@ -159,29 +159,32 @@ type transcodeRun struct {
 	forceVideoTranscodeForWebSubtitleSeek bool
 	webEncodePlan                         videoEncodePlan
 	useWebEncodePlan                      bool
-	castSegmentStartNumber                int
-	mappedSpecificAudio                   bool
-	webSubtitleRendition                  bool
-	webSubtitleAbsIndex                   int
-	needsVideoTranscode                   bool
-	videoCodec                            string
-	segmentExt                            string
-	needsFmp4                             bool
-	castPlanAudioCodec                    string
-	castPlanAudioChannels                 int
-	audioCopied                           bool
-	cmd                                   *exec.Cmd
-	stderr                                io.ReadCloser
-	err                                   error
-	dvErrorCh                             chan struct{}
-	dvErrorDetected                       bool
-	hdrMetadataErrorCh                    chan struct{}
-	hdrMetadataErrorDetected              bool
-	inputErrorDetected                    bool
-	perfDone                              chan struct{}
-	idleTimeout                           time.Duration
-	idleDone                              chan struct{}
-	completionTime                        time.Duration
-	hdrMetadataWasDisabled                bool
-	ret0                                  error
+	// burnSubtitle is the picture subtitle drawn into the video (made in
+	// the base arguments, filtered in the video arguments).
+	burnSubtitle             string
+	castSegmentStartNumber   int
+	mappedSpecificAudio      bool
+	webSubtitleRendition     bool
+	webSubtitleAbsIndex      int
+	needsVideoTranscode      bool
+	videoCodec               string
+	segmentExt               string
+	needsFmp4                bool
+	castPlanAudioCodec       string
+	castPlanAudioChannels    int
+	audioCopied              bool
+	cmd                      *exec.Cmd
+	stderr                   io.ReadCloser
+	err                      error
+	dvErrorCh                chan struct{}
+	dvErrorDetected          bool
+	hdrMetadataErrorCh       chan struct{}
+	hdrMetadataErrorDetected bool
+	inputErrorDetected       bool
+	perfDone                 chan struct{}
+	idleTimeout              time.Duration
+	idleDone                 chan struct{}
+	completionTime           time.Duration
+	hdrMetadataWasDisabled   bool
+	ret0                     error
 }
