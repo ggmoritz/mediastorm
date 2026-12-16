@@ -296,6 +296,10 @@ func (app *serverApp) registerAccountMediaAndShareRoutes() {
 				current, err := app.cfgManager.Load()
 				return current.PlexBridge, err
 			},
+			FFmpeg: func() string {
+				current, _ := app.cfgManager.Load()
+				return current.Transmux.FFmpegPath
+			},
 		})
 		if app.settings.PlexBridge.Enabled {
 			_ = app.plexBridge.Apply(app.settings.PlexBridge) // logged, shown on the admin page

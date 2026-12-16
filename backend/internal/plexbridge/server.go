@@ -72,6 +72,8 @@ type Deps struct {
 	// Settings returns the current settings, so that most changes apply
 	// without a restart.
 	Settings func() (config.PlexBridgeSettings, error)
+	// FFmpeg is the program that repacks segments for DASH ("": from PATH).
+	FFmpeg func() string
 }
 
 // Server is the Plex-compatible HTTP listener.
@@ -80,6 +82,10 @@ type Server struct {
 	cfg       config.PlexBridgeSettings
 	machineID string
 	ids       *idTable
+	store     *store
+	plays     *plays
+	queues    *queues
+	events    *events
 	started   time.Time
 	handler   http.Handler
 
@@ -89,11 +95,14 @@ type Server struct {
 
 // New builds a server; machineID is its permanent identity (EnsureMachineID).
 func New(deps Deps, cfg config.PlexBridgeSettings, machineID string) *Server {
-	path := ""
-	if deps.CacheDir != "" {
-		path = filepath.Join(deps.CacheDir, "plex_bridge", "ids.json")
+	file := func(name string) string {
+		if deps.CacheDir == "" {
+			return ""
+		}
+		return filepath.Join(deps.CacheDir, "plex_bridge", name)
 	}
-	s := &Server{deps: deps, cfg: cfg, machineID: machineID, ids: newIDTable(path), started: time.Now()}
+	s := &Server{deps: deps, cfg: cfg, machineID: machineID, ids: newIDTable(file("ids.json")), store: newStore(file("choices.json")),
+		plays: newPlays(), queues: newQueues(), events: newEvents(), started: time.Now()}
 	r := mux.NewRouter()
 	r.UseEncodedPath()
 	r.SkipClean(true)
@@ -259,6 +268,10 @@ func who(r *http.Request) jellyfinbridge.Caller {
 
 func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if _, known := r.Context().Value(callerKey{}).(jellyfinbridge.Caller); known {
+			next(w, r) // the bridge asks itself (uriItems)
+			return
+		}
 		c, ok := s.authenticate(r)
 		if !ok {
 			fail(w, http.StatusUnauthorized)
