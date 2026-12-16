@@ -195,6 +195,9 @@ func principalFrom(r *http.Request) *principal {
 // bridge-scoped sessions are accepted: a normal mediastorm token is not a
 // Jellyfin token, and a bridge token never works on the main API.
 func (s *Server) authenticate(r *http.Request) (*principal, bool) {
+	if p, ok := callerPrincipal(r); ok {
+		return p, true // another bridge's client (core.go)
+	}
 	info := requestClientInfo(r)
 	if info.Token == "" || s.deps.Sessions == nil {
 		return nil, false

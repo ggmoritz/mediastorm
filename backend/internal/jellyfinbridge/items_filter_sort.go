@@ -15,6 +15,31 @@ import (
 	"novastream/models"
 )
 
+// seasonTally counts a series' seasons with aired episodes, and those of
+// them that are not specials.
+type seasonTally struct{ all, numbered int }
+
+// noteSeasons keeps how many seasons a series has, so that lists can tell
+// without asking the metadata services for every series.
+func (s *Server) noteSeasons(series seriesRef, details *models.SeriesDetails) {
+	if series.Ordering != "" || series.GUID == "" {
+		return // other orderings number other seasons
+	}
+	var t seasonTally
+	for _, season := range details.Seasons {
+		if len(airedEpisodes(season.Episodes)) == 0 {
+			continue
+		}
+		t.all++
+		if season.Number > 0 {
+			t.numbered++
+		}
+	}
+	if t.all > 0 {
+		s.seasons.Store(series.GUID, t)
+	}
+}
+
 // refreshSeries fills in artwork/name from fetched series details.
 func (s *Server) refreshSeries(series seriesRef, title models.Title) seriesRef {
 	rich := titleFromMetadata(title)

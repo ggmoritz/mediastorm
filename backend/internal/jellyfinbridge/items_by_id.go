@@ -52,6 +52,15 @@ func (s *Server) itemByID(ctx context.Context, p *principal, u *userState, id st
 		t := titleFromRef(ref)
 		if detailed {
 			t = s.enrich(ctx, t)
+			if ref.Kind == refSeries {
+				// Its seasons are asked for next (with the same query); count
+				// them for the page, under the ID it had and the one it has.
+				asked := s.seriesRefFrom(titleFromRef(ref))
+				if details, err := s.seriesDetails(ctx, asked.Info, ""); err == nil && details != nil {
+					s.noteSeasons(seriesRef{GUID: normalizeID(id)}, details)
+					s.noteSeasons(seriesRef{GUID: deriveID(refSeries, t.source())}, details)
+				}
+			}
 		}
 		item := s.titleItem(u, t)
 		if detailed {
