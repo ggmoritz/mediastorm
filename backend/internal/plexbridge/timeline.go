@@ -13,6 +13,15 @@ import (
 // What apps report: the position while playing, and watched or not.
 
 func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
+	if strings.Contains(param(r, "key"), livePath) {
+		l := s.liveAt(r, param(r, "key"))
+		if l == nil {
+			fail(w, http.StatusNotFound)
+			return
+		}
+		s.liveTimeline(w, r, l)
+		return
+	}
 	c := who(r)
 	key := param(r, "ratingKey")
 	if key == "" {
@@ -153,15 +162,21 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		p.mu.Lock()
-		it, src, state, offset, client, address, converting := p.item, p.source, p.state, p.offset, p.client, p.address, p.base != ""
+		it, src, state, offset, client, address, converting, tuned := p.item, p.source, p.state, p.offset, p.client, p.address, p.base != "", p.live
 		p.mu.Unlock()
-		v := view{section: s.sectionOf(p.as(r), all, it), rich: true}
-		if len(src.MediaStreams) > 0 {
-			v.sources = []dto.MediaSourceInfo{src}
-		}
-		n := s.metadata(it, v)
-		if len(v.sources) > 0 {
-			s.mark(n, p)
+		var n *node
+		if tuned != nil {
+			n = s.liveNode(tuned)
+			markLive(n)
+		} else {
+			v := view{section: s.sectionOf(p.as(r), all, it), rich: true}
+			if len(src.MediaStreams) > 0 {
+				v.sources = []dto.MediaSourceInfo{src}
+			}
+			n = s.metadata(it, v)
+			if len(v.sources) > 0 {
+				s.mark(n, p)
+			}
 		}
 		n.set("sessionKey", text(p.number)).set("viewOffset", offset)
 		user := s.userID(p.caller.Profile.ID)

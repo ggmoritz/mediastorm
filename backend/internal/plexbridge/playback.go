@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-
 	"strconv"
 	"strings"
 	"time"
@@ -165,11 +164,21 @@ func (s *Server) pathItem(r *http.Request, path string) (dto.BaseItemDto, error)
 // decide opens the playback a decision or start request is about.
 func (s *Server) decide(r *http.Request) (*play, error) {
 	w := wishOf(r)
+	if strings.Contains(param(r, "path"), livePath) {
+		l := s.liveAt(r, param(r, "path"))
+		if l == nil {
+			return nil, coreError(http.StatusNotFound)
+		}
+		return s.decideLive(r, l, w), nil
+	}
 	it, err := s.pathItem(r, param(r, "path"))
 	if err != nil {
 		return nil, err
 	}
 	p := s.plays.open(who(r), w.session, w.key)
+	p.mu.Lock()
+	p.live = nil
+	p.mu.Unlock()
 	return p, s.prepare(r, p, it, w.mediaIndex, w)
 }
 
@@ -184,6 +193,10 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		s.refuse(w, err)
+		return
+	}
+	if p.live != nil {
+		s.sendLiveDecision(w, r, p)
 		return
 	}
 	p.mu.Lock()
@@ -379,11 +392,15 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 	if err == nil && p.verdict.direct {
 		err = coreError(http.StatusBadRequest)
 	}
-	if err == nil {
+	if err == nil && p.live == nil {
 		err = s.launch(r, p)
 	}
 	if err != nil {
 		s.refuse(w, err)
+		return
+	}
+	if p.live != nil {
+		s.startLive(w, r, p)
 		return
 	}
 	if ext := pathVar(r, "ext"); ext == "mpd" || ext == "" && p.wish.protocol == "dash" {
@@ -408,5 +425,3 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 	out.WriteString("\n" + prefix + p.file + "\n")
 	sendPlaylist(w, r, out.Bytes())
 }
-
-// --- files -------------------------------------------------------------------

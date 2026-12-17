@@ -26,6 +26,10 @@ type Caller struct {
 	// OneItemPerEpisode lists a file that holds several episodes once per
 	// episode, as Plex does; Jellyfin lists it once, numbered 5-6.
 	OneItemPerEpisode bool
+	// LiveBacklog: a live channel's timeshift window reaches back into the
+	// source's own DVR window from the tune-in on, as a Plex live session's
+	// recording does; jellyfin-web counts from the start of playback instead.
+	LiveBacklog bool
 }
 
 type callerKey struct{}
@@ -42,7 +46,7 @@ func (s *Server) ServeAs(w http.ResponseWriter, r *http.Request, caller Caller) 
 	p := &principal{Session: caller.Session, Profile: caller.Profile, Client: clientInfo{
 		Client: caller.Client, Device: caller.Device, DeviceID: caller.DeviceID, Version: caller.Version,
 		Token: caller.Session.Token,
-	}, onePerEpisode: caller.OneItemPerEpisode}
+	}, onePerEpisode: caller.OneItemPerEpisode, liveBacklog: caller.LiveBacklog}
 	s.coreOnce.Do(func() { s.coreHandler = lowercasePath(s.router()) })
 	s.coreHandler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, p)))
 }

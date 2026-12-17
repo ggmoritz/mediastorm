@@ -1,0 +1,735 @@
+package plexbridge
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"novastream/config"
+	"novastream/internal/jellyfinbridge"
+	"novastream/internal/jellyfinbridge/dto"
+	"novastream/models"
+)
+
+const (
+	channelGUID = "c0000000000000000000000000000001"
+	filmGUID    = "f0000000000000000000000000000001"
+)
+
+// testCore stands in for the Jellyfin bridge.
+type testCore struct {
+	mu      sync.Mutex
+	routes  map[string]http.HandlerFunc
+	calls   []string
+	callers []jellyfinbridge.Caller
+	seasons map[string][2]int // show -> all, besides specials
+}
+
+func (c *testCore) ServeAs(w http.ResponseWriter, r *http.Request, caller jellyfinbridge.Caller) {
+	key := r.Method + " " + r.URL.Path
+	c.mu.Lock()
+	c.calls = append(c.calls, key)
+	c.callers = append(c.callers, caller)
+	h := c.routes[key]
+	c.mu.Unlock()
+	if h == nil {
+		http.NotFound(w, r)
+		return
+	}
+	h(w, r)
+}
+
+func (c *testCore) handle(route string, h http.HandlerFunc) { c.routes[route] = h }
+
+func (c *testCore) Seasons(_ context.Context, _ jellyfinbridge.Caller, id string) (all, numbered int, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n, ok := c.seasons[id]
+	return n[0], n[1], ok
+}
+
+func (c *testCore) answer(route string, v any) {
+	c.handle(route, func(w http.ResponseWriter, _ *http.Request) { _ = json.NewEncoder(w).Encode(v) })
+}
+
+func (c *testCore) asked(route string) (n int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, call := range c.calls {
+		if call == route {
+			n++
+		}
+	}
+	return n
+}
+
+// The accounts a1 (profiles p1 and p2) and a2 (p3). A profile's token is
+// "plex-" and its ID.
+type testUsers struct{}
+
+func (testUsers) ListAll() []models.User {
+	return []models.User{{ID: "p1", Name: "One", AccountID: "a1"}, {ID: "p2", Name: "Two", AccountID: "a1"}, {ID: "p3", Name: "Three", AccountID: "a2"}}
+}
+
+func (u testUsers) Get(id string) (models.User, bool) {
+	for _, p := range u.ListAll() {
+		if p.ID == id {
+			return p, true
+		}
+	}
+	return models.User{}, false
+}
+
+func (u testUsers) BelongsToAccount(profile, account string) bool {
+	p, ok := u.Get(profile)
+	return ok && p.AccountID == account
+}
+
+type testSessions struct{}
+
+func (testSessions) ValidateScoped(token, scope string) (models.Session, error) {
+	if scope != models.SessionScopePlex {
+		return models.Session{}, errors.New("wrong scope")
+	}
+	if token == "foreign" { // a session of a1 for a profile that is not its own
+		return models.Session{Token: token, AccountID: "a1", ScopeResource: "p3"}, nil
+	}
+	id, ok := strings.CutPrefix(token, "plex-")
+	p, found := testUsers{}.Get(id)
+	if !ok || !found {
+		return models.Session{}, errors.New("unknown")
+	}
+	return models.Session{Token: token, AccountID: p.AccountID, ScopeResource: id}, nil
+}
+
+type testServer struct {
+	*Server
+	t         *testing.T
+	core      *testCore
+	profile   string
+	anonymous bool
+}
+
+func newTestServer(t *testing.T) *testServer {
+	core := &testCore{routes: map[string]http.HandlerFunc{}}
+	s := New(Deps{CacheDir: t.TempDir(), Core: core, Sessions: testSessions{}, Users: testUsers{}}, config.PlexBridgeSettings{}, strings.Repeat("a", 40))
+	t.Cleanup(func() { s.ids.close() })
+	core.answer("GET /userviews", dto.QueryResult[dto.BaseItemDto]{})
+	return &testServer{Server: s, t: t, core: core, profile: "p1"}
+}
+
+func (s *testServer) get(method, path string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, path, nil)
+	if !s.anonymous {
+		r.Header.Set("X-Plex-Token", "plex-"+s.profile)
+		r.Header.Set("X-Plex-Client-Identifier", "device-"+s.profile)
+	}
+	r.Header.Set("Accept", "application/json")
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, r)
+	return w
+}
+
+// answer is a parsed JSON answer.
+type answer struct{ attrs map[string]any }
+
+func (a *answer) str(name string) string {
+	if v, ok := a.attrs[name]; ok {
+		return fmt.Sprint(v)
+	}
+	return ""
+}
+
+func (a *answer) list(name string) (out []*answer) {
+	switch v := a.attrs[name].(type) {
+	case map[string]any:
+		return []*answer{{v}}
+	case []any:
+		for _, x := range v {
+			if m, ok := x.(map[string]any); ok {
+				out = append(out, &answer{m})
+			}
+		}
+	}
+	return out
+}
+
+func (a *answer) child(name string) *answer {
+	if l := a.list(name); len(l) > 0 {
+		return l[0]
+	}
+	return nil
+}
+
+func (s *testServer) tree(method, path string) *answer {
+	s.t.Helper()
+	w := s.get(method, path)
+	if w.Code != http.StatusOK {
+		s.t.Fatalf("%s %s: %d %s", method, path, w.Code, w.Body)
+	}
+	dec := json.NewDecoder(w.Body)
+	dec.UseNumber()
+	var body map[string]map[string]any
+	if err := dec.Decode(&body); err != nil {
+		s.t.Fatalf("%s %s: %v", method, path, err)
+	}
+	return &answer{body["MediaContainer"]}
+}
+
+func TestWhatThePhoneAppAsksAfterSigningInAndPlaying(t *testing.T) {
+	s := newTestServer(t)
+	const film, episode, other = "f0000000000000000000000000000001", "e0000000000000000000000000000001", "f0000000000000000000000000000002"
+	s.core.answer("GET /items/"+film, dto.BaseItemDto{ID: film, Name: "Film", Type: dto.KindMovie})
+	s.core.answer("GET /items/"+episode, dto.BaseItemDto{ID: episode, Name: "Pilot", Type: dto.KindEpisode})
+	s.core.answer("GET /items/"+film+"/similar", dto.QueryResult[dto.BaseItemDto]{Items: []dto.BaseItemDto{{ID: other, Name: "Other", Type: dto.KindMovie}}})
+	if w := s.get("PUT", "/updater/check?download=0"); w.Code != http.StatusOK {
+		t.Errorf("update check: %d", w.Code)
+	}
+	// After a film: related films, as the real server; after an episode:
+	// nothing.
+	a := s.tree("GET", "/hubs/metadata/"+text(s.ids.num(film))+"/postplay")
+	hubs := a.list("Hub")
+	if len(hubs) != 1 || hubs[0].str("hubIdentifier") != "movie.similar" || len(hubs[0].list("Metadata")) != 1 {
+		t.Errorf("after a film: %v", a.attrs)
+	}
+	if a := s.tree("GET", "/hubs/metadata/"+text(s.ids.num(episode))+"/postplay"); len(a.list("Hub")) != 0 || a.str("size") != "0" {
+		t.Errorf("after an episode without a show: %v", a.attrs)
+	}
+
+	// Of a show nobody started nothing comes next; once one episode is
+	// half-watched, it comes after every other one.
+	const show, first, second = "s0000000000000000000000000000001", "e0000000000000000000000000000002", "e0000000000000000000000000000003"
+	one, two := 1, 2
+	eps := []dto.BaseItemDto{
+		{ID: first, Name: "One", Type: dto.KindEpisode, SeriesID: show, ParentIndexNumber: &one, IndexNumber: &one},
+		{ID: second, Name: "Two", Type: dto.KindEpisode, SeriesID: show, ParentIndexNumber: &one, IndexNumber: &two},
+	}
+	for _, ep := range eps {
+		s.core.answer("GET /items/"+ep.ID, ep)
+	}
+	s.core.answer("GET /shows/"+show+"/episodes", dto.QueryResult[dto.BaseItemDto]{Items: eps})
+	after := func(id string) []*answer {
+		return s.tree("GET", "/hubs/metadata/"+text(s.ids.num(id))+"/postplay").list("Hub")
+	}
+	if h := after(second); len(h) != 0 {
+		t.Errorf("after an episode of a show nobody started: %d hubs", len(h))
+	}
+	eps[0].UserData = &dto.UserItemData{PlaybackPositionTicks: 600_000_000}
+	s.core.answer("GET /shows/"+show+"/episodes", dto.QueryResult[dto.BaseItemDto]{Items: eps})
+	h := after(second)
+	if len(h) != 1 || h[0].str("hubIdentifier") != "tv.upnext" || h[0].str("upNext") != "true" || h[0].str("key") != "" ||
+		len(h[0].list("Metadata")) != 1 || h[0].list("Metadata")[0].str("title") != "One" {
+		t.Errorf("after the second episode: %v", h)
+	}
+	if h := after(first); len(h) != 0 {
+		t.Errorf("the half-watched episode is offered after itself: %v", h)
+	}
+}
+
+func TestWhoMaySignIn(t *testing.T) {
+	s := newTestServer(t)
+	ask := func(change func(*http.Request)) int {
+		r := httptest.NewRequest("GET", "/library/sections", nil)
+		r.RemoteAddr = "192.168.1.20:5000"
+		change(r)
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, r)
+		return w.Code
+	}
+	token := func(v string) func(*http.Request) {
+		return func(r *http.Request) { r.Header.Set("X-Plex-Token", v) }
+	}
+	if got := ask(token("plex-p1")); got != 200 {
+		t.Errorf("a valid token: %d", got)
+	}
+	for name, change := range map[string]func(*http.Request){
+		"no token": func(*http.Request) {}, "an unknown token": token("x"), "a token for another account's profile": token("foreign"),
+	} {
+		if got := ask(change); got != 401 {
+			t.Errorf("%s: %d", name, got)
+		}
+	}
+
+	// A profile may be open to the local network.
+	s.cfg = config.PlexBridgeSettings{LocalProfileID: "p1", LocalNetworks: []string{"192.168.1.0/24"}}
+	if got := ask(func(*http.Request) {}); got != 200 {
+		t.Errorf("the local network: %d", got)
+	}
+	for name, change := range map[string]func(*http.Request){
+		"another network":           func(r *http.Request) { r.RemoteAddr = "10.0.0.1:5000" },
+		"through a proxy":           func(r *http.Request) { r.Header.Set("X-Forwarded-For", "192.168.1.5") },
+		"a wrong token from inside": token("x"),
+	} {
+		if got := ask(change); got != 401 {
+			t.Errorf("%s: %d", name, got)
+		}
+	}
+	// Who the server is everyone may know: apps ask before they sign in.
+	s.cfg = config.PlexBridgeSettings{}
+	s.anonymous = true
+	if got := s.get("GET", "/identity").Code; got != 200 {
+		t.Errorf("/identity: %d", got)
+	}
+}
+
+func TestNumbersStayTheSame(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ids.json")
+	ids := newIDTable(path)
+	film, guide := ids.num("film"), ids.brief("programme")
+	if film <= 0 || ids.num("film") != film || ids.num("other") == film || ids.num("") != 0 {
+		t.Fatal("numbers are not stable")
+	}
+	if key, ok := ids.key(guide); !ok || key != "programme" {
+		t.Fatal("a brief number is not known")
+	}
+	ids.close()
+
+	again := newIDTable(path)
+	defer again.close()
+	if key, ok := again.key(film); !ok || key != "film" {
+		t.Fatal("a number is lost after a restart")
+	}
+	if _, ok := again.key(guide); ok {
+		t.Fatal("a brief number was stored")
+	}
+	if again.brief("programme") != guide {
+		t.Fatal("a brief number changed")
+	}
+}
+
+func TestClashingNumbersDiffer(t *testing.T) {
+	ids := newIDTable("")
+	defer ids.close()
+	n := ids.num("a")
+	ids.mu.Lock() // another key that had the same hash
+	delete(ids.byKey, "a")
+	ids.byNum[n], ids.byKey["b"] = "b", n
+	ids.mu.Unlock()
+	if m := ids.num("a"); m == n {
+		t.Fatal("two keys share a number")
+	}
+}
+
+func TestChoicesAreKept(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "choices.json")
+	st := newStore(path)
+	audio := 2
+	st.change(func(d *storeData) { d.Tracks["p1|f#v"] = choice{Audio: &audio} })
+	st.rate("p1", "f", 8)
+	list := st.createList(userList{Profile: "p1", Title: "Evening"}, []string{"a", "b", "a"})
+
+	st = newStore(path)
+	if c := st.tracks("p1", "f#v"); c.Audio == nil || *c.Audio != 2 || c.Subtitle != nil {
+		t.Fatalf("tracks: %+v", c)
+	}
+	if st.rating("p1", "f") != 8 || st.rating("p2", "f") != 0 {
+		t.Fatal("ratings belong to a profile")
+	}
+	if l := st.lists("p1", false); len(l) != 1 || len(l[0].Items) != 3 {
+		t.Fatalf("lists: %+v", l)
+	}
+	if _, ok := st.list("p2", list.ID, nil); ok || len(st.lists("p1", true)) != 0 {
+		t.Fatal("a list shows up elsewhere")
+	}
+	st.deleteList("p2", list.ID)
+	if len(st.lists("p1", false)) != 1 {
+		t.Fatal("another profile deleted the list")
+	}
+}
+
+func TestHiddenTitlesComeBack(t *testing.T) {
+	st := newStore("")
+	at := time.Now()
+	it := dto.BaseItemDto{ID: "f", UserData: &dto.UserItemData{LastPlayedDate: &at}}
+	st.hide("p1", it)
+	if !st.hidden("p1", it) || st.hidden("p2", it) {
+		t.Fatal("hidden for the wrong profile")
+	}
+	later := at.Add(time.Hour)
+	it.UserData = &dto.UserItemData{LastPlayedDate: &later}
+	if st.hidden("p1", it) {
+		t.Fatal("played again and still hidden")
+	}
+}
+
+func TestMove(t *testing.T) {
+	items := []listEntry{{1, "a"}, {2, "b"}, {3, "c"}}
+	for _, c := range []struct {
+		n, after int64
+		want     string
+	}{{3, 0, "cab"}, {1, 3, "bca"}, {1, 2, "bac"}, {2, 1, "abc"}, {9, 1, "abc"}} {
+		got := ""
+		for _, e := range move(items, c.n, c.after) {
+			got += e.Item
+		}
+		if got != c.want {
+			t.Errorf("move %d after %d: %s, want %s", c.n, c.after, got, c.want)
+		}
+	}
+}
+
+func TestChosenTrackThatIsGone(t *testing.T) {
+	two, seven, none := 2, 7, -1
+	src := dto.MediaSourceInfo{MediaStreams: []dto.MediaStream{{Type: "Audio", Index: 1}, {Type: "Audio", Index: 2}, {Type: "Subtitle", Index: 3}}}
+	choice{Audio: &two, Subtitle: &none}.apply(&src)
+	if *src.DefaultAudioStreamIndex != 2 || *src.DefaultSubtitleStreamIndex != -1 {
+		t.Fatalf("got %d, %d", *src.DefaultAudioStreamIndex, *src.DefaultSubtitleStreamIndex)
+	}
+	choice{Audio: &seven, Subtitle: &two}.apply(&src) // 2 is no subtitle
+	if *src.DefaultAudioStreamIndex != 2 || *src.DefaultSubtitleStreamIndex != -1 {
+		t.Fatal("a track that is not there was chosen")
+	}
+}
+
+func TestBlurColors(t *testing.T) {
+	s := newTestServer(t)
+	const film = "f0000000000000000000000000000003"
+	pic := image.NewRGBA(image.Rect(0, 0, 40, 20))
+	for y := range 20 {
+		for x := range 40 {
+			c := color.RGBA{A: 255}
+			switch {
+			case x < 20 && y < 10:
+				c.R = 240 // red top left
+			case y < 10:
+				c.G = 240 // green top right
+			case x >= 20:
+				c.B = 240 // blue bottom right
+			}
+			pic.Set(x, y, c)
+		}
+	}
+	var body bytes.Buffer
+	if err := png.Encode(&body, pic); err != nil {
+		t.Fatal(err)
+	}
+	s.core.handle("GET /items/"+film+"/images/primary", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		w.Write(body.Bytes())
+	})
+	path := "/service/ultrablur/colors?url=" + url.QueryEscape("/library/metadata/"+text(s.ids.num(film))+"/thumb/1")
+	// A third of each quarter's colour; scaling blurs the edges a little.
+	near := func(got, want string) bool {
+		var g, w [3]int
+		_, e1 := fmt.Sscanf(got, "%02x%02x%02x", &g[0], &g[1], &g[2])
+		_, e2 := fmt.Sscanf(want, "%02x%02x%02x", &w[0], &w[1], &w[2])
+		for i := range g {
+			if g[i] < w[i]-3 || g[i] > w[i]+3 {
+				return false
+			}
+		}
+		return e1 == nil && e2 == nil
+	}
+	c := s.tree("GET", path).child("UltraBlurColors")
+	if c == nil || !near(c.str("topLeft"), "500000") || !near(c.str("topRight"), "005000") || !near(c.str("bottomRight"), "000050") || !near(c.str("bottomLeft"), "000000") {
+		t.Errorf("colours: %v", c)
+	}
+	if w := s.get("GET", "/service/ultrablur/colors?url=%2Flibrary%2Fmetadata%2F1%2Fthumb"); w.Code != http.StatusNotFound {
+		t.Errorf("a picture that is not there: %d", w.Code)
+	}
+}
+
+func TestSubtitleNames(t *testing.T) {
+	s := newTestServer(t)
+	for _, c := range []struct {
+		st          dto.MediaStream
+		short, long string
+	}{
+		{dto.MediaStream{Type: "Subtitle", Index: 3, Codec: "pgssub", Language: "eng", Title: "Bitmap"}, "English (PGS)", "Bitmap (English PGS)"},
+		{dto.MediaStream{Type: "Subtitle", Index: 4, Codec: "srt", Language: "deu", IsExternal: true}, "Deutsch (SRT External)", "Deutsch (SRT External)"},
+	} {
+		n := s.stream("p", c.st, dto.MediaSourceInfo{})
+		if n.str("displayTitle") != c.short || n.str("extendedDisplayTitle") != c.long {
+			t.Errorf("%+v: %q, %q", c.st, n.str("displayTitle"), n.str("extendedDisplayTitle"))
+		}
+	}
+}
+
+// A queue started on an episode with continuous=1 holds the rest of its
+// season, like on a real server: neither the next season nor the specials.
+func TestContinuousQueueEndsWithTheSeason(t *testing.T) {
+	s := newTestServer(t)
+	const show = "s0000000000000000000000000000001"
+	zero, one, two := 0, 1, 2
+	ep := func(id, name string, season, index *int) dto.BaseItemDto {
+		return dto.BaseItemDto{ID: id, Name: name, Type: dto.KindEpisode, SeriesID: show, ParentIndexNumber: season, IndexNumber: index}
+	}
+	eps := []dto.BaseItemDto{
+		ep("e0000000000000000000000000000011", "1x1", &one, &one), ep("e0000000000000000000000000000012", "1x2", &one, &two),
+		ep("e0000000000000000000000000000021", "2x1", &two, &one), ep("e0000000000000000000000000000001", "0x1", &zero, &one),
+	}
+	for _, e := range eps {
+		s.core.answer("GET /items/"+e.ID, e)
+	}
+	s.core.answer("GET /items", dto.QueryResult[dto.BaseItemDto]{Items: eps})
+	s.core.answer("GET /shows/"+show+"/episodes", dto.QueryResult[dto.BaseItemDto]{Items: eps})
+	for start, want := range map[int]string{0: "1x1 1x2", 1: "1x2", 2: "2x1"} {
+		uri := "server://" + strings.Repeat("a", 40) + "/com.plexapp.plugins.library/library/metadata/" + text(s.ids.num(eps[start].ID))
+		q := s.tree("POST", "/playQueues?type=video&continuous=1&uri="+url.QueryEscape(uri))
+		var got []string
+		for _, m := range q.list("Metadata") {
+			got = append(got, m.str("title"))
+		}
+		if strings.Join(got, " ") != want {
+			t.Errorf("from %s: %v, want %s", eps[start].Name, got, want)
+		}
+	}
+}
+
+// A show tells its seasons like a real server, all and those besides the
+// specials, and no number while the core does not know them. The core lists
+// a file that holds several episodes once per episode, as Plex does.
+func TestSeasonsOfAShow(t *testing.T) {
+	s := newTestServer(t)
+	const known, unknown = "s0000000000000000000000000000011", "s0000000000000000000000000000012"
+	placeholder := 1
+	s.core.seasons = map[string][2]int{known: {3, 2}}
+	for _, id := range []string{known, unknown} {
+		s.core.answer("GET /items/"+id, dto.BaseItemDto{ID: id, Name: "Show", Type: dto.KindSeries, ChildCount: &placeholder})
+	}
+	show := s.tree("GET", "/library/metadata/"+text(s.ids.num(known))).child("Metadata")
+	if show.str("childCount") != "3" || show.str("seasonCount") != "2" {
+		t.Errorf("known show: childCount %q, seasonCount %q", show.str("childCount"), show.str("seasonCount"))
+	}
+	show = s.tree("GET", "/library/metadata/"+text(s.ids.num(unknown))).child("Metadata")
+	if show.str("childCount") != "" || show.str("seasonCount") != "" {
+		t.Errorf("unknown show: childCount %q, seasonCount %q", show.str("childCount"), show.str("seasonCount"))
+	}
+	s.core.mu.Lock()
+	defer s.core.mu.Unlock()
+	for _, c := range s.core.callers {
+		if !c.OneItemPerEpisode {
+			t.Fatalf("the core was asked for Jellyfin's episodes: %+v", c)
+		}
+	}
+}
+
+// A film in two versions is as long as the first, whichever was played last:
+// the Android app showed "9m" for a 2-minute film after playing its longer
+// version.
+func TestDurationOfTheFirstVersion(t *testing.T) {
+	s := newTestServer(t)
+	short, long := int64(120*10_000_000), int64(600*10_000_000)
+	it := dto.BaseItemDto{ID: "m", Type: dto.KindMovie, Name: "Two cuts", RunTimeTicks: &long}
+	n := s.metadata(it, view{rich: true, sources: []dto.MediaSourceInfo{{ID: "a", RunTimeTicks: &short}, {ID: "b", RunTimeTicks: &long}}})
+	if d := n.num("duration"); d != 120_000 {
+		t.Errorf("duration %v, want the first version's 120000", d)
+	}
+	if d := s.metadata(it, view{}).num("duration"); d != 600_000 {
+		t.Errorf("without versions: duration %v, want the item's 600000", d)
+	}
+}
+
+func TestDecision(t *testing.T) {
+	width, height, channels, rate := 1920, 1080, 6, 8_000_000
+	f := factsOf(dto.MediaSourceInfo{Container: "mkv", Bitrate: &rate, MediaStreams: []dto.MediaStream{
+		{Type: "Video", Codec: "h264", Width: &width, Height: &height}, {Type: "Audio", Index: 1, Codec: "ac3", Channels: &channels}}})
+	const (
+		plays = "add-direct-play-profile(type=videoProfile&container=mkv,mp4&videoCodec=h264&audioCodec=aac,ac3)"
+		makes = "+add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mpegts&videoCodec=h264&audioCodec=aac,ac3)"
+	)
+	for name, c := range map[string]struct {
+		query, profile string
+		code           int
+		video, audio   bool
+	}{
+		"plays as it is":         {"directPlay=1", plays, 1000, false, false},
+		"the app has decided":    {"directPlay=1&hasMDE=1", "", 1000, false, false},
+		"direct play is off":     {"directPlay=0&directStream=1", plays + makes, 3000, true, true},
+		"too little bandwidth":   {"directPlay=1&maxVideoBitrate=4000", plays + makes, 3001, false, true},
+		"a smaller picture":      {"directPlay=0&videoResolution=1280x720", plays + makes, 3000, false, true},
+		"nothing is said":        {"directPlay=1", strings.ReplaceAll(plays, "mkv,", ""), 3000, true, false},
+		"too many channels":      {"directPlay=0", plays + makes + "+add-limitation(scope=videoAudioCodec&scopeName=*&type=upperBound&name=audio.channels&value=2)", 3000, true, false},
+		"a limit the file meets": {"directPlay=1", plays + "+add-limitation(scope=videoCodec&scopeName=h264&type=upperBound&name=video.height&value=1080)", 1000, false, false},
+		"a limit it breaks":      {"directPlay=1", plays + "+add-limitation(scope=videoCodec&scopeName=h264&type=upperBound&name=video.height&value=720)", 3000, true, false},
+	} {
+		r := httptest.NewRequest("GET", "/decision?protocol=hls&"+c.query+"&X-Plex-Client-Profile-Extra="+url.QueryEscape(c.profile), nil)
+		v := wishOf(r).judge(f)
+		if v.code != c.code || v.direct != (c.code == 1000) || !v.direct && (v.video != c.video || v.audio != c.audio) {
+			t.Errorf("%s: %+v", name, v)
+		}
+	}
+}
+
+func TestFilters(t *testing.T) {
+	s := newTestServer(t)
+	year := func(n int) *int { return &n }
+	items := []dto.BaseItemDto{
+		{ID: "1", Name: "Alpha", ProductionYear: year(1999), Genres: []string{"Drama"}},
+		{ID: "2", Name: "Beta", ProductionYear: year(2010), Genres: []string{"Comedy", "Drama"}, UserData: &dto.UserItemData{Played: true}},
+		{ID: "3", Name: "Gamma", Genres: []string{"Comedy"}},
+	}
+	drama := text(s.ids.num("genre:drama"))
+	for query, want := range map[string]string{
+		"": "123", "genre=" + drama: "12", "genre!=" + drama: "3", "year=2010": "2", "year>>=1999": "2", "year<=1999": "1", "title=alph": "1",
+		"title==alph": "", "title==alpha": "1", "unwatched=1": "13", "genre=" + drama + "&year=2010": "2", "sort=year": "123", "nonsense=1": "123",
+	} {
+		q, err := url.ParseQuery(query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := ""
+		for _, it := range s.filter(items, q) {
+			got += it.ID
+		}
+		if got != want {
+			t.Errorf("%q: %s, want %s", query, got, want)
+		}
+	}
+}
+
+func TestAnswersInBothForms(t *testing.T) {
+	n := container().add((&node{xml: "Video", json: "Metadata"}).set("title", `A <"B"> & C`).set("live", true).set("year", 2010))
+	ask := func(accept string) string {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header.Set("Accept", accept)
+		w := httptest.NewRecorder()
+		reply(w, r, n)
+		return w.Body.String()
+	}
+	if x := ask("text/xml"); !strings.Contains(x, `<Video title="A &lt;&#34;B&#34;&gt; &amp; C" live="1" year="2010"`) && !strings.Contains(x, `<Video title="A &lt;&quot;B&quot;&gt; &amp; C" live="1" year="2010"`) {
+		t.Errorf("XML: %s", x)
+	}
+	if j := ask("application/json"); !strings.Contains(j, `"Metadata":[{"title":"A <\"B\"> & C","live":true,"year":2010`) {
+		t.Errorf("JSON: %s", j)
+	}
+}
+
+func TestPlaylistsLoseTheToken(t *testing.T) {
+	in := "#EXTM3U\r\n#EXT-X-MAP:URI=\"/videos/1/hls/2/init.mp4?ApiKey=secret\"\r\n#EXTINF:2,\r\n/videos/1/hls/2/segment1.m4s?token=secret\r\n"
+	out := string(relink([]byte(in), "session/a/b/"))
+	if strings.Contains(out, "secret") || !strings.Contains(out, `URI="session/a/b/init.mp4"`) || !strings.Contains(out, "\nsession/a/b/segment1.m4s\n") {
+		t.Fatalf("got\n%s", out)
+	}
+}
+
+func TestStreamFilesNeedTheSecret(t *testing.T) {
+	s := newTestServer(t)
+	p := s.plays.open(jellyfinbridge.Caller{Profile: models.User{ID: "p1"}}, "c1")
+	p.base = "/videos/1/hls/2/"
+	s.core.handle("GET /videos/1/hls/2/segment1.ts", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "picture") })
+	s.anonymous = true
+	at := func(secret, file string) string {
+		return "/video/:/transcode/universal/session/c1/" + secret + "/" + file
+	}
+	if got := s.get("GET", at(p.secret, "segment1.ts")); got.Body.String() != "picture" {
+		t.Fatalf("with the secret: %d", got.Code)
+	}
+	for _, path := range []string{at("guess", "segment1.ts"), at(p.secret, "..%2F..%2Fitems"), at(p.secret, "..%5Citems")} {
+		if got := s.get("GET", path); got.Code != http.StatusNotFound {
+			t.Errorf("%s: %d", path, got.Code)
+		}
+	}
+	for _, call := range s.core.calls {
+		if !strings.HasSuffix(call, "segment1.ts") {
+			t.Errorf("the core was asked for %s", call)
+		}
+	}
+}
+
+func TestNotificationsStayInTheAccount(t *testing.T) {
+	e := newEvents()
+	mine, leave := e.listen("a1")
+	defer leave()
+	other, leaveOther := e.listen("a2")
+	defer leaveOther()
+	e.tell("a1", "playing", "PlaySessionStateNotification", map[string]any{"state": "playing"})
+	if len(mine.out) != 1 || len(other.out) != 0 {
+		t.Fatalf("heard by %d and %d", len(mine.out), len(other.out))
+	}
+	for range 1000 { // a listener that does not read must not block the others
+		e.tell("a1", "playing", "PlaySessionStateNotification", nil)
+	}
+}
+
+func TestPictureSize(t *testing.T) {
+	for _, c := range []struct {
+		w, h, boxW, boxH int
+		cover, upscale   bool
+		want             [2]int
+	}{
+		{1000, 1500, 200, 200, false, false, [2]int{133, 200}}, {1000, 1500, 200, 200, true, false, [2]int{200, 300}},
+		{100, 150, 1000, 1500, false, false, [2]int{100, 150}}, {100, 150, 1000, 1500, false, true, [2]int{1000, 1500}},
+		{1000, 500, 100, 0, false, false, [2]int{100, 50}}, {1000, 500, 0, 100, false, false, [2]int{200, 100}},
+	} {
+		w, h := fit(c.w, c.h, c.boxW, c.boxH, c.cover, c.upscale)
+		if [2]int{w, h} != c.want {
+			t.Errorf("%+v: %dx%d", c, w, h)
+		}
+	}
+}
+
+func TestCodecNames(t *testing.T) {
+	box := func(s string, b ...byte) []byte { return slices.Concat([]byte{0, 0, 0, 40}, []byte(s), b) }
+	for want, init := range map[string][]byte{
+		"avc1.640028":      box("avcC", 1, 0x64, 0, 0x28),
+		"hvc1.2.4.L153.B0": box("hvcC", 1, 0x02, 0x20, 0, 0, 0, 0xB0, 0, 0, 0, 0, 0, 153),
+		"av01.0.08M.10":    box("av1C", 0x81, 0x08, 0x4c, 0),
+		"ec-3":             box("dec3"),
+	} {
+		if got := codecString(init); got != want {
+			t.Errorf("%s, want %s", got, want)
+		}
+	}
+}
+
+func TestSplitInit(t *testing.T) {
+	box := func(kind string, n int) []byte {
+		return slices.Concat([]byte{0, 0, 0, byte(8 + n)}, []byte(kind), make([]byte, n))
+	}
+	init, media := splitInit(slices.Concat(box("ftyp", 4), box("moov", 8), box("moof", 4), box("mdat", 9), box("mfra", 2)))
+	if len(init) != 12+16 || len(media) != 12+17 {
+		t.Fatalf("%d and %d bytes", len(init), len(media))
+	}
+	if init, media := splitInit([]byte{0, 0, 0, 99, 'm', 'o', 'o', 'v'}); init != nil || media != nil {
+		t.Fatal("a cut file was accepted")
+	}
+}
+
+func TestSubtitlesBecomeASS(t *testing.T) {
+	got := dialogue("\xef\xbb\xbf1\r\n00:00:01,920 --> 00:01:02,005\r\n<i>One</i>\r\n<font color=\"#fff\">two</font> < 3\r\n\r\n2\r\n10:00:00.000 --> 10:00:01.000 X1:0\r\n{\\an8}Up\r\n\r\n3\r\n00:00:05,000 --> 00:00:06,000\r\n\r\n")
+	want := "Dialogue: 0,0:00:01.92,0:01:02.00,Default,,0,0,0,,{\\i1}One{\\i0}\\Ntwo < 3\n" +
+		"Dialogue: 0,10:00:00.00,10:00:01.00,Default,,0,0,0,,{\\an8}Up\n"
+	if got != want {
+		t.Fatalf("got\n%swant\n%s", got, want)
+	}
+}
+
+func TestSubtitlesThatTakeLong(t *testing.T) {
+	w := httptest.NewRecorder()
+	a := &assWriter{to: w, header: http.Header{}}
+	for range 2 { // the core is still reading
+		_, _ = a.Write([]byte("\n"))
+		a.Flush()
+	}
+	if got := w.Body.String(); got != "[Script Info]\n;\n;\n" || !w.Flushed {
+		t.Fatalf("while waiting: %q", got)
+	}
+	_, _ = a.Write([]byte("1\n00:00:01,000 --> 00:00:02,000\nHi\n\n"))
+	a.finish()
+	if got := w.Body.String(); !strings.Contains(got, "\n[Events]\n") || !strings.HasSuffix(got, ",,Hi\n") {
+		t.Fatalf("at the end: %q", got)
+	}
+
+	w = httptest.NewRecorder()
+	a = &assWriter{to: w, header: http.Header{}}
+	http.NotFound(a, httptest.NewRequest("GET", "/", nil))
+	a.finish()
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("a missing subtitle answers %d", w.Code)
+	}
+}

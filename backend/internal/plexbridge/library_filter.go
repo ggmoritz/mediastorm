@@ -3,13 +3,11 @@ package plexbridge
 import (
 	"net/http"
 	"net/url"
-
+	"novastream/internal/jellyfinbridge/dto"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
-
-	"novastream/internal/jellyfinbridge/dto"
 )
 
 // condition is one filter of a query: genre=12,15 or year>>=2010.
@@ -35,6 +33,9 @@ func (s *Server) conditions(q url.Values) []condition {
 		}
 		for _, v := range given {
 			c := condition{field: f, op: op}
+			if rest, ok := strings.CutPrefix(v, "="); ok { // "title==x" not encoded
+				c.op, v = op+"=", rest
+			}
 			for _, part := range strings.Split(v, ",") {
 				if f.listed && f.kind == "string" { // a value's number stands for its name
 					if n, err := strconv.ParseInt(part, 10, 64); err == nil {

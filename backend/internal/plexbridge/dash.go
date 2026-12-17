@@ -144,14 +144,18 @@ func (s *Server) handleDash(w http.ResponseWriter, r *http.Request) {
 	if p == nil {
 		return
 	}
+	track := 0
+	if pathVar(r, "track") == "1" {
+		track = 1
+	}
+	if p.live != nil {
+		s.sendLiveSegment(w, p.as(r), p, track, pathVar(r, "file"))
+		return
+	}
 	d, err := s.dashOf(r, p)
 	if err != nil {
 		failWith(w, err)
 		return
-	}
-	track := 0
-	if pathVar(r, "track") == "1" {
-		track = 1
 	}
 	var body []byte
 	if file := pathVar(r, "file"); file == "header" {
@@ -200,9 +204,27 @@ func (s *Server) track(r *http.Request, p *play, d *dashStream, n, track int) (i
 		}
 		data = append(append(make([]byte, 0, len(prefix)+len(data)), prefix...), data...)
 	}
+	init, media, err = s.repack(r, p, data, track, 0)
+	if err != nil {
+		return nil, nil, fmt.Errorf("repack segment %d: %w", n, err)
+	}
+	d.mu.Lock()
+	if d.inits[track] == nil {
+		d.inits[track] = init
+	}
+	d.mu.Unlock()
+	return init, media, nil
+}
+
+// repack makes one track of a segment fragmented MP4, its times moved by
+// shift seconds.
+func (s *Server) repack(r *http.Request, p *play, data []byte, track int, shift float64) (init, media []byte, err error) {
 	args := []string{"-v", "error", "-nostdin", "-copyts", "-i", "pipe:0", "-map", []string{"0:v:0", "0:a:0"}[track], "-c", "copy",
 		"-avoid_negative_ts", "disabled", "-muxdelay", "0", "-muxpreload", "0",
 		"-f", "mp4", "-movflags", "+frag_keyframe+empty_moov+default_base_moof+delay_moov+frag_discont", "-use_editlist", "0", "-bitexact"}
+	if shift != 0 {
+		args = append(args, "-output_ts_offset", strconv.FormatFloat(shift, 'f', 6, 64))
+	}
 	if track == 1 && p.verdict.audioCodec == "aac" {
 		args = append(args, "-bsf:a", "aac_adtstoasc") // sound from MPEG-TS
 	}
@@ -219,16 +241,11 @@ func (s *Server) track(r *http.Request, p *play, d *dashStream, n, track int) (i
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(data), &out, &problem
 	err = cmd.Run()
 	if init, media = splitInit(out.Bytes()); err != nil && len(media) == 0 {
-		return nil, nil, fmt.Errorf("repack segment %d: %w: %s", n, err, strings.TrimSpace(problem.String()))
+		return nil, nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(problem.String()))
 	}
 	if len(init) == 0 {
-		return nil, nil, fmt.Errorf("repack segment %d: no track", n)
+		return nil, nil, fmt.Errorf("no track")
 	}
-	d.mu.Lock()
-	if d.inits[track] == nil {
-		d.inits[track] = init
-	}
-	d.mu.Unlock()
 	return init, media, nil
 }
 

@@ -3,10 +3,8 @@ package plexbridge
 import (
 	"cmp"
 	"log"
-
 	"net/http"
 	"net/url"
-
 	"slices"
 	"strconv"
 	"strings"
@@ -392,5 +390,3 @@ func (s *Server) pageInfo(w http.ResponseWriter, r *http.Request, c *node, total
 }
 
 // --- sorting -------------------------------------------------------------------
-
-// --- filters -------------------------------------------------------------------

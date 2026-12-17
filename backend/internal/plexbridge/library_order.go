@@ -2,16 +2,13 @@ package plexbridge
 
 import (
 	"cmp"
-
 	"math/rand/v2"
-
+	"novastream/internal/jellyfinbridge/dto"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
-
-	"novastream/internal/jellyfinbridge/dto"
 )
 
 type ordering struct {
@@ -119,6 +116,8 @@ func arrange(items []dto.BaseItemDto, expr string) {
 		}
 	}
 }
+
+// --- filters -------------------------------------------------------------------
 
 // field is something lists can be filtered by: the values an item has.
 type field struct {

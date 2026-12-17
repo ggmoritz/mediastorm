@@ -2,9 +2,7 @@ package plexbridge
 
 import (
 	"errors"
-
 	"net/http"
-
 	"net/url"
 	"regexp"
 	"strconv"
@@ -83,6 +81,14 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound)
 		return
 	}
+	if p.live != nil && file == "live.mpd" {
+		s.sendLiveManifest(w, p.as(r), p)
+		return
+	}
+	if p.live != nil && strings.HasSuffix(file, ".m3u8") {
+		s.sendLive(w, p.as(r), p)
+		return
+	}
 	if strings.HasSuffix(file, ".m3u8") {
 		body, code := s.fetch(r, p, file)
 		if code != http.StatusOK {
@@ -101,6 +107,9 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 		p.mu.Lock()
 		core := p.coreID
 		p.base, p.file, p.dash = "", "", nil
+		if p.live != nil { // the recording goes on until it is released
+			core = ""
+		}
 		p.mu.Unlock()
 		if core != "" {
 			_ = s.core(r, http.MethodDelete, "/videos/activeencodings", url.Values{"PlaySessionId": {core}, "DeviceId": {p.caller.DeviceID}}, nil, nil)
@@ -122,6 +131,8 @@ func (s *Server) handlePing(w http.ResponseWriter, r *http.Request) {
 	_ = s.core(r, http.MethodPost, "/sessions/playing/ping", url.Values{"PlaySessionId": {core}}, nil, nil)
 	done(w)
 }
+
+// --- files -------------------------------------------------------------------
 
 // partPlay returns the playback that loads a version's file, opening one for
 // a client that never asked for a decision.

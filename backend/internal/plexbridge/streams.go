@@ -1,12 +1,10 @@
 package plexbridge
 
 import (
+	"novastream/internal/jellyfinbridge/dto"
 	"path"
-
 	"strconv"
 	"strings"
-
-	"novastream/internal/jellyfinbridge/dto"
 )
 
 // mediaKey names one version of an item. The core's own version ids change
@@ -250,11 +248,15 @@ func (s *Server) stream(partKey string, st dto.MediaStream, src dto.MediaSourceI
 		if st.IsHearingImpaired {
 			title += " SDH"
 		}
-		n.set("displayTitle", title+" ("+strings.ToUpper(codec)+")")
+		kind := strings.ToUpper(codec)
+		if st.IsExternal {
+			kind += " External" // as the real server names a file beside the video
+		}
+		n.set("displayTitle", title+" ("+kind+")")
 		if st.Title != "" {
-			title = st.Title + " (" + title + " " + strings.ToUpper(codec) + ")"
+			title = st.Title + " (" + title + " " + kind + ")"
 		} else {
-			title += " (" + strings.ToUpper(codec) + ")"
+			title += " (" + kind + ")"
 		}
 		n.set("extendedDisplayTitle", title)
 	default:
@@ -292,3 +294,5 @@ func channels(n int) string {
 	}
 	return strconv.Itoa(n-1) + ".1"
 }
+
+// --- detail pages --------------------------------------------------------------

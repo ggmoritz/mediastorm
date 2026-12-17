@@ -94,9 +94,6 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 	reply(w, r, c)
 }
 
-// liveProvider is added with live TV.
-func (s *Server) liveProvider() *node { return nil }
-
 // prefs are the server settings apps read.
 func (s *Server) handlePrefs(w http.ResponseWriter, r *http.Request) {
 	c := container()
@@ -127,7 +124,7 @@ func (s *Server) routes(r *mux.Router) {
 	r.HandleFunc("/", s.auth(s.handleRoot)).Methods(get...)
 	a("/media/providers", s.handleProviders, get...)
 	a("/:/prefs", s.handlePrefs, get...)
-	for _, p := range []string{"/servers", "/clients", "/clients/profiles", "/system/agents", "/butler", "/updater/status", "/activities", "/statistics/media",
+	for _, p := range []string{"/servers", "/clients", "/clients/profiles", "/system/agents", "/butler", "/updater/status", "/statistics/media",
 		"/statistics/bandwidth", "/devices", "/channels/all", "/player/proxy/poll", "/myplex/claim", "/library/matches", "/diagnostics", "/system"} {
 		a(p, empty, get...)
 	}
@@ -189,6 +186,25 @@ func (s *Server) routes(r *mux.Router) {
 	a("/actions/removeFromContinueWatching", s.handleForget, put, post, http.MethodGet)
 	a("/:/websockets/notifications", s.handleSocket, http.MethodGet)
 	a("/:/eventsource/notifications", s.handleEventStream, http.MethodGet)
+
+	a("/livetv/dvrs", s.handleDVRs, get...)
+	a("/livetv/dvrs/{dvr}", s.handleDVRs, get...)
+	a("/livetv/dvrs/{dvr}/reloadGuide", func(w http.ResponseWriter, _ *http.Request) { done(w) }, post)
+	a("/livetv/dvrs/{dvr}/channels/{channel}/tune", s.handleTune, post)
+	a("/activities", s.handleActivities, get...)
+	a("/media/subscriptions/{id:[0-9]+}", s.handleSubscription, get...)
+	a("/livetv/sessions", s.handleLives, get...)
+	a("/livetv/sessions/{id}", s.handleLives, get...)
+	a("/media/grabbers/operations", s.handleOperations, get...)
+	a("/media/grabbers/operations/{id}", s.handleOperations, http.MethodGet, http.MethodHead, del)
+	a("/media/grabbers/devices", s.handleTuners, get...)
+	for _, p := range []string{"/media/grabbers", "/media/subscriptions", "/media/subscriptions/scheduled", "/" + epgID + "/sections"} {
+		a(p, empty, get...)
+	}
+	a("/"+epgID+"/lineups/dvr/channels", s.handleLineup, get...)
+	a("/"+epgID+"/grid", s.handleGrid, get...)
+	a("/"+epgID+"/metadata/{id:[0-9]+}", s.handleProgramme, get...)
+	a("/"+epgID+"/hubs/discover", s.handleDiscover, get...)
 
 	a("/library/recentlyAdded", s.handleRecentlyAdded, get...)
 	a("/library/onDeck", s.handleContinue, get...)

@@ -3,13 +3,11 @@ package plexbridge
 import (
 	"net/http"
 	"net/url"
-
+	"novastream/internal/jellyfinbridge/dto"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
-
-	"novastream/internal/jellyfinbridge/dto"
 )
 
 func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {

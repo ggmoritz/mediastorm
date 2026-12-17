@@ -4,7 +4,6 @@ import (
 	"context"
 	"hash/fnv"
 	"net/http"
-
 	"strconv"
 	"strings"
 	"time"
@@ -374,8 +373,6 @@ func (s *Server) chapters(n *node, it dto.BaseItemDto) {
 }
 
 // --- versions and streams ----------------------------------------------------
-
-// --- detail pages --------------------------------------------------------------
 
 // item fetches one item; rich asks for the version streams too.
 func (s *Server) item(r *http.Request, guid string) (dto.BaseItemDto, error) {

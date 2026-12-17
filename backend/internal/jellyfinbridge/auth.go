@@ -172,6 +172,9 @@ type principal struct {
 	// onePerEpisode: another bridge's caller that lists a file holding
 	// several episodes once per episode (Caller.OneItemPerEpisode).
 	onePerEpisode bool
+	// liveBacklog: another bridge's caller whose live tunes keep the source's
+	// DVR backlog (Caller.LiveBacklog).
+	liveBacklog bool
 }
 
 type principalKey struct{}

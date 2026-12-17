@@ -86,6 +86,7 @@ type Server struct {
 	plays     *plays
 	queues    *queues
 	events    *events
+	lives     *lives
 	started   time.Time
 	handler   http.Handler
 
@@ -102,7 +103,8 @@ func New(deps Deps, cfg config.PlexBridgeSettings, machineID string) *Server {
 		return filepath.Join(deps.CacheDir, "plex_bridge", name)
 	}
 	s := &Server{deps: deps, cfg: cfg, machineID: machineID, ids: newIDTable(file("ids.json")), store: newStore(file("choices.json")),
-		plays: newPlays(), queues: newQueues(), events: newEvents(), started: time.Now()}
+		plays: newPlays(), queues: newQueues(), events: newEvents(), lives: newLives(), started: time.Now()}
+	s.lives.ended = func(l *live) { s.grabActivity(l, "ended") }
 	r := mux.NewRouter()
 	r.UseEncodedPath()
 	r.SkipClean(true)
@@ -259,10 +261,11 @@ func flag(r *http.Request, name string) bool {
 type callerKey struct{}
 
 // who returns the client of an authenticated request. The core lists a file
-// that holds several episodes once per episode for it, as Plex does.
+// that holds several episodes once per episode for it, as Plex does, and its
+// live recordings begin with the source's DVR window, as far as it reaches.
 func who(r *http.Request) jellyfinbridge.Caller {
 	c, _ := r.Context().Value(callerKey{}).(jellyfinbridge.Caller)
-	c.OneItemPerEpisode = true
+	c.OneItemPerEpisode, c.LiveBacklog = true, true
 	return c
 }
 
