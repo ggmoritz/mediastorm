@@ -29,6 +29,8 @@ type play struct {
 	base    string // core path of the HLS session's files, once started
 	file    string // its first playlist
 	dash    *dashStream
+	live    *live     // a conversion of live TV, which has
+	begin   beginning // a place in the recording
 
 	state   string
 	offset  int64 // ms

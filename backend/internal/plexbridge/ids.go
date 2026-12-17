@@ -19,6 +19,7 @@ type idTable struct {
 	mu    sync.RWMutex
 	byNum map[int64]string
 	byKey map[string]int64
+	short map[int64]bool // not stored
 	path  string
 	dirty bool
 	stop  chan struct{}
@@ -27,7 +28,7 @@ type idTable struct {
 }
 
 func newIDTable(path string) *idTable {
-	t := &idTable{byNum: map[int64]string{}, byKey: map[string]int64{}, path: path, stop: make(chan struct{}), done: make(chan struct{})}
+	t := &idTable{byNum: map[int64]string{}, byKey: map[string]int64{}, short: map[int64]bool{}, path: path, stop: make(chan struct{}), done: make(chan struct{})}
 	if err := t.load(); err != nil {
 		log.Printf("[plex-bridge] id table not read (%v); starting empty", err)
 	}
@@ -37,7 +38,13 @@ func newIDTable(path string) *idTable {
 
 // num returns the number of a key: a GUID, or a GUID with a suffix for things
 // below an item (versions, streams).
-func (t *idTable) num(key string) int64 {
+func (t *idTable) num(key string) int64 { return t.assign(key, true) }
+
+// brief is num for things that are soon gone (guide entries, live sessions).
+// Their numbers are only known until the next start.
+func (t *idTable) brief(key string) int64 { return t.assign(key, false) }
+
+func (t *idTable) assign(key string, keep bool) int64 {
 	if key == "" {
 		return 0
 	}
@@ -64,7 +71,12 @@ func (t *idTable) num(key string) int64 {
 		}
 		n = (n + 1) & 0x7fffffff
 	}
-	t.byNum[n], t.byKey[key], t.dirty = key, n, true
+	t.byNum[n], t.byKey[key] = key, n
+	if keep {
+		t.dirty = true
+	} else {
+		t.short[n] = true
+	}
 	return n
 }
 
@@ -102,7 +114,13 @@ func (t *idTable) flush() error {
 		t.mu.Unlock()
 		return nil
 	}
-	data, err := json.Marshal(t.byNum)
+	all := make(map[int64]string, len(t.byNum))
+	for n, key := range t.byNum {
+		if !t.short[n] {
+			all[n] = key
+		}
+	}
+	data, err := json.Marshal(all)
 	t.dirty = false
 	t.mu.Unlock()
 	if err == nil {

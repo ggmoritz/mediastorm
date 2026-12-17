@@ -70,11 +70,15 @@ func (e *events) tell(profile, kind, list string, entry map[string]any) {
 // playing announces a playback's state.
 func (e *events) playing(s *Server, p *play) {
 	p.mu.Lock()
-	it, state, offset, c := p.item, p.state, p.offset, p.caller
+	it, state, offset, c, tuned := p.item, p.state, p.offset, p.caller, p.live
 	p.mu.Unlock()
 	num := text(s.ids.num(it.ID))
+	key := "/library/metadata/" + num
+	if tuned != nil {
+		num, key = text(s.ids.brief("live:"+tuned.id)), tuned.key()
+	}
 	e.tell(c.Profile.ID, "playing", "PlaySessionStateNotification", map[string]any{
-		"sessionKey": text(p.number), "clientIdentifier": c.DeviceID, "guid": "", "ratingKey": num, "url": "", "key": "/library/metadata/" + num,
+		"sessionKey": text(p.number), "clientIdentifier": c.DeviceID, "guid": "", "ratingKey": num, "url": "", "key": key,
 		"viewOffset": offset, "state": state,
 	})
 }

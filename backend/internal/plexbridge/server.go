@@ -86,6 +86,7 @@ type Server struct {
 	plays     *plays
 	queues    *queues
 	events    *events
+	lives     *lives
 	started   time.Time
 	handler   http.Handler
 
@@ -102,7 +103,8 @@ func New(deps Deps, cfg config.PlexBridgeSettings, machineID string) *Server {
 		return filepath.Join(deps.CacheDir, "plex_bridge", name)
 	}
 	s := &Server{deps: deps, cfg: cfg, machineID: machineID, ids: newIDTable(file("ids.json")), store: newStore(file("choices.json")),
-		plays: newPlays(), queues: newQueues(), events: newEvents(), started: time.Now()}
+		plays: newPlays(), queues: newQueues(), events: newEvents(), lives: newLives(), started: time.Now()}
+	s.lives.ended = func(l *live) { s.grabActivity(l, "ended") }
 	r := mux.NewRouter()
 	r.UseEncodedPath()
 	r.SkipClean(true)
