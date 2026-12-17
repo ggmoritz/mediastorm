@@ -31,6 +31,13 @@ var pictureWidths = []int{240, 480, 780, 1280, 1920}
 // it is that large (0: as it is).
 func (s *Server) fetchImage(r *http.Request, path string, width int) (*httptest.ResponseRecorder, bool) {
 	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) == 5 && parts[0] == "livetv" && parts[1] == "logos" {
+		logo, ok := s.logoPath(parts[2], parts[3], parts[4])
+		if !ok {
+			return nil, false
+		}
+		parts = strings.Split(strings.Trim(logo, "/"), "/")
+	}
 	if len(parts) >= 4 && parts[0] == "library" && parts[1] == "metadata" {
 		guid, ok := s.guid(parts[2])
 		kind := imageTypes[parts[3]]

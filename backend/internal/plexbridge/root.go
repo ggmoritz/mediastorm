@@ -16,7 +16,7 @@ func (s *Server) handleIdentity(w http.ResponseWriter, r *http.Request) {
 }
 
 // claimed reports whether the server belongs to a Plex account.
-func (s *Server) claimed() bool { return false }
+func (s *Server) claimed() bool { return s.link != nil && s.link.linked() }
 
 // features are the abilities reported to apps. Only what the bridge really
 // does is listed, and never a Plex Pass the account does not have.
@@ -24,15 +24,19 @@ const features = "adaptive_bitrate,collections,home,livetv,server-manager,type-f
 
 // about writes the attributes shared by / and /media/providers.
 func (s *Server) about(c *node) *node {
-	signedIn := "none"
-	if s.claimed() {
+	signedIn, owner, pass, linked := "none", "", false, false
+	if s.link != nil {
+		owner, pass, linked = s.link.owner()
+	}
+	if linked {
 		signedIn = "ok"
 	}
+	tls := s.link != nil && s.link.cert.Load() != nil
 	return c.set("allowCameraUpload", false).set("allowChannelAccess", true).set("allowSharing", true).set("allowSync", false).set("allowTuners", true).
-		set("apiVersion", "1.2.5").set("backgroundProcessing", true).set("certificate", s.claimed()).set("companionProxy", true).set("countryCode", "usa").
+		set("apiVersion", "1.2.5").set("backgroundProcessing", true).set("certificate", tls).set("companionProxy", true).set("countryCode", "usa").
 		set("diagnostics", "logs").set("eventStream", true).set("friendlyName", s.name()).set("hubSearch", true).set("itemClusters", true).
 		set("livetv", 7).set("machineIdentifier", s.machineID).set("mediaProviders", true).set("multiuser", true).set("musicAnalysis", 0).
-		set("myPlex", s.claimed()).set("myPlexMappingState", "unknown").set("myPlexSigninState", signedIn).set("myPlexSubscription", false).set("myPlexUsername", "").
+		set("myPlex", linked).set("myPlexMappingState", "unknown").set("myPlexSigninState", signedIn).set("myPlexSubscription", pass).set("myPlexUsername", owner).
 		set("offlineTranscode", 0).set("ownerFeatures", features).set("platform", "Linux").set("platformVersion", "6.1").set("pluginHost", false).
 		set("pushNotifications", false).set("readOnlyLibraries", true).set("streamingBrainABRVersion", 3).set("streamingBrainVersion", 2).set("sync", false).
 		set("transcoderActiveVideoSessions", 0).set("transcoderAudio", true).set("transcoderLyrics", false).set("transcoderSubtitles", true).set("transcoderVideo", true).
@@ -121,6 +125,7 @@ func (s *Server) routes(r *mux.Router) {
 	a := func(path string, fn http.HandlerFunc, methods ...string) { h(path, s.auth(fn), methods...) }
 
 	h("/identity", s.handleIdentity, get...)
+	h("/livetv/logos/{id:[0-9]+}/{version:[0-9]+}/{signature:[0-9a-f]+}", s.handleLogo, get...) // logo.go
 	r.HandleFunc("/", s.auth(s.handleRoot)).Methods(get...)
 	a("/media/providers", s.handleProviders, get...)
 	a("/:/prefs", s.handlePrefs, get...)
@@ -180,6 +185,7 @@ func (s *Server) routes(r *mux.Router) {
 	a("/status/sessions", s.handleStatus, get...)
 	a("/status/sessions/history/all", empty, get...)
 	a("/:/timeline", s.handleTimeline, http.MethodGet, post, put)
+	a("/security/token", s.handleSecurityToken, get...)
 	a("/:/scrobble", s.handleWatched(true), http.MethodGet, post, put)
 	a("/:/unscrobble", s.handleWatched(false), http.MethodGet, post, put)
 	a("/:/rate", s.handleRate, http.MethodGet, post, put)

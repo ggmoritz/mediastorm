@@ -74,6 +74,9 @@ type Deps struct {
 	Settings func() (config.PlexBridgeSettings, error)
 	// FFmpeg is the program that repacks segments for DASH ("": from PATH).
 	FFmpeg func() string
+	// PlexTV replaces plex.tv and its other hosts with one base URL, for
+	// tests; "" is the real service.
+	PlexTV string
 }
 
 // Server is the Plex-compatible HTTP listener.
@@ -87,6 +90,9 @@ type Server struct {
 	queues    *queues
 	events    *events
 	lives     *lives
+	link      *link
+	tokens    transients
+	logoKey   []byte
 	started   time.Time
 	handler   http.Handler
 
@@ -105,6 +111,11 @@ func New(deps Deps, cfg config.PlexBridgeSettings, machineID string) *Server {
 	s := &Server{deps: deps, cfg: cfg, machineID: machineID, ids: newIDTable(file("ids.json")), store: newStore(file("choices.json")),
 		plays: newPlays(), queues: newQueues(), events: newEvents(), lives: newLives(), started: time.Now()}
 	s.lives.ended = func(l *live) { s.grabActivity(l, "ended") }
+	dir := ""
+	if deps.CacheDir != "" {
+		dir = filepath.Join(deps.CacheDir, "plex_bridge")
+	}
+	s.link, s.logoKey = newLink(s, deps.PlexTV, dir), logoKey(dir)
 	r := mux.NewRouter()
 	r.UseEncodedPath()
 	r.SkipClean(true)
@@ -153,12 +164,15 @@ func (s *Server) Start() error {
 	}
 	s.httpSrv = &http.Server{Handler: s.handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second}
 	srv := s.httpSrv
+	// HTTP and TLS (plex.direct) share the port, as on a Plex server.
+	both := newSniffListener(ln, s.link.cert.Load)
 	go func() {
-		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := srv.Serve(both); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Printf("[plex-bridge] server error: %v", err)
 		}
 	}()
 	log.Printf("[plex-bridge] listening on %s (machine id %s)", addr, s.machineID)
+	s.link.start()
 	return nil
 }
 
@@ -173,6 +187,7 @@ func (s *Server) port() int {
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.link.stop()
 	var err error
 	if s.httpSrv != nil {
 		short, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -275,18 +290,89 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 			next(w, r) // the bridge asks itself (uriItems)
 			return
 		}
-		c, ok := s.authenticate(r)
-		if !ok {
-			fail(w, http.StatusUnauthorized)
+		c, code := s.identify(r)
+		if code != 0 {
+			fail(w, code)
 			return
 		}
 		next(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, c)))
 	}
 }
 
-// authenticate finds the profile behind a request: by a token of the bridge,
-// or, without one, the profile set for local networks.
+// authenticate finds the profile behind a request.
 func (s *Server) authenticate(r *http.Request) (jellyfinbridge.Caller, bool) {
+	c, code := s.identify(r)
+	return c, code == 0
+}
+
+// identify finds the profile behind a request: by a token from plex.tv, by a
+// token of the bridge or a transient one, or, without one, the profile set
+// for local networks.
+// It returns the status to refuse with, or 0.
+func (s *Server) identify(r *http.Request) (jellyfinbridge.Caller, int) {
+	if c, ok := s.fromTransient(r); ok {
+		return c, 0
+	}
+	c, ok, _ := s.fromPlexTV(r, false)
+	if ok {
+		return c, 0
+	}
+	c, ok = s.fromBridge(r)
+	if ok {
+		return c, 0
+	}
+	c, ok, offline := s.fromPlexTV(r, true)
+	if ok {
+		return c, 0
+	}
+	if offline {
+		return c, http.StatusServiceUnavailable
+	}
+	return c, http.StatusUnauthorized
+}
+
+// fromPlexTV accepts the tokens plex.tv gives to the owner and the people
+// the server is shared with; only with ask is plex.tv asked about a new one.
+// offline is set when plex.tv would have to be asked and cannot be.
+func (s *Server) fromPlexTV(r *http.Request, ask bool) (c jellyfinbridge.Caller, ok, offline bool) {
+	token := param(r, "X-Plex-Token")
+	if token == "" || s.link == nil {
+		return c, false, false
+	}
+	m, err := s.link.known(token)
+	if ask && errors.Is(err, errUnknown) {
+		m, err = s.link.member(r.Context(), token, clientHost(r))
+	}
+	if err != nil {
+		return c, false, errors.Is(err, errOffline)
+	}
+	c, ok = s.callerFor(m)
+	if !ok {
+		return c, false, false
+	}
+	c.Client, c.Device, c.DeviceID, c.Version = param(r, "X-Plex-Product"), param(r, "X-Plex-Device-Name"), param(r, "X-Plex-Client-Identifier"), param(r, "X-Plex-Version")
+	if c.Device == "" {
+		c.Device = param(r, "X-Plex-Device")
+	}
+	return c, true, false
+}
+
+// callerFor is the profile set for a Plex user.
+func (s *Server) callerFor(m linkMember) (jellyfinbridge.Caller, bool) {
+	id := s.settings().Profiles[strconv.FormatInt(m.ID, 10)]
+	if id == "" {
+		return jellyfinbridge.Caller{}, false
+	}
+	profile, ok := s.deps.Users.Get(id)
+	if !ok || s.deps.Accounts != nil && s.deps.Accounts.IsExpired(profile.AccountID) {
+		return jellyfinbridge.Caller{}, false
+	}
+	return jellyfinbridge.Caller{Profile: profile, Session: models.Session{AccountID: profile.AccountID, Scope: models.SessionScopePlex, ScopeResource: profile.ID, ExpiresAt: time.Now().Add(time.Hour)}}, true
+}
+
+// fromBridge accepts the bridge's own tokens and, without a token, the
+// profile set for local networks.
+func (s *Server) fromBridge(r *http.Request) (jellyfinbridge.Caller, bool) {
 	c := jellyfinbridge.Caller{
 		Client: param(r, "X-Plex-Product"), Device: param(r, "X-Plex-Device-Name"),
 		DeviceID: param(r, "X-Plex-Client-Identifier"), Version: param(r, "X-Plex-Version"),
@@ -317,6 +403,14 @@ func (s *Server) authenticate(r *http.Request) (jellyfinbridge.Caller, bool) {
 	c.Profile = profile
 	c.Session = models.Session{AccountID: profile.AccountID, Scope: models.SessionScopePlex, ScopeResource: profile.ID, ExpiresAt: time.Now().Add(24 * time.Hour)}
 	return c, true
+}
+
+// clientHost is the address a request came from.
+func clientHost(r *http.Request) string {
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
+	return r.RemoteAddr
 }
 
 // fromNetwork reports whether a request comes straight from one of the
