@@ -1,10 +1,14 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
+	"time"
 
 	"novastream/config"
 	"novastream/models"
@@ -16,12 +20,17 @@ type PlexBridgeStatus struct {
 	Port      int    `json:"port,omitempty"`
 	MachineID string `json:"machineId,omitempty"`
 	Error     string `json:"error,omitempty"`
+	PlexTV    any    `json:"plexTv,omitempty"` // the link to a Plex account
 }
 
-// PlexBridgeController starts and stops the bridge.
+// PlexBridgeController starts and stops the bridge and links it to plex.tv.
 type PlexBridgeController interface {
 	Apply(config.PlexBridgeSettings) error
 	Status() PlexBridgeStatus
+	Link() (string, error)
+	Claim(ctx context.Context, code string) error
+	Unlink(ctx context.Context) error
+	Sync(ctx context.Context) error
 }
 
 // PlexBridgeAdmin serves the Plex bridge's settings and whether it runs.
@@ -90,6 +99,43 @@ func (a *PlexBridgeAdmin) Put(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	profiles := map[string]string{}
+	for plexID, profile := range in.Profiles {
+		plexID, profile = strings.TrimSpace(plexID), strings.TrimSpace(profile)
+		if profile == "" {
+			continue
+		}
+		if _, err := strconv.ParseInt(plexID, 10, 64); err != nil {
+			writeBridgeError(w, http.StatusBadRequest, "not a Plex user ID: "+plexID)
+			return
+		}
+		if _, ok := a.users.Get(profile); !ok {
+			writeBridgeError(w, http.StatusBadRequest, "unknown profile")
+			return
+		}
+		profiles[plexID] = profile
+	}
+	in.Profiles = profiles
+	if len(in.Profiles) == 0 {
+		in.Profiles = nil
+	}
+	uris := []string{}
+	for _, u := range in.PublishURLs {
+		if u = strings.TrimRight(strings.TrimSpace(u), "/"); u == "" {
+			continue
+		}
+		// plex.tv adds the secure names itself; it wants plain addresses.
+		p, err := url.Parse(u)
+		if err != nil || p.Scheme != "http" || p.Hostname() == "" || p.Port() == "" || p.Path != "" {
+			writeBridgeError(w, http.StatusBadRequest, "an address looks like http://192.168.1.5:32400, not "+u)
+			return
+		}
+		uris = append(uris, u)
+	}
+	in.PublishURLs = uris
+	if len(uris) == 0 {
+		in.PublishURLs = nil
+	}
 	if err := a.cfg.Update(func(s *config.Settings) error {
 		s.PlexBridge = in
 		return nil
@@ -101,4 +147,48 @@ func (a *PlexBridgeAdmin) Put(w http.ResponseWriter, r *http.Request) {
 	// the settings stay saved.
 	_ = a.ctrl.Apply(in)
 	a.write(w, in)
+}
+
+// Link starts linking the bridge with a Plex account; the answer names the
+// plex.tv page where the owner approves it.
+func (a *PlexBridgeAdmin) Link(w http.ResponseWriter, r *http.Request) {
+	u, err := a.ctrl.Link()
+	if err != nil {
+		writeBridgeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]string{"url": u})
+}
+
+// Claim links the bridge with a code from plex.tv/claim.
+func (a *PlexBridgeAdmin) Claim(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Code string `json:"code"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(&in); err != nil {
+		writeBridgeError(w, http.StatusBadRequest, "invalid request")
+		return
+	}
+	a.act(w, r, func(ctx context.Context) error { return a.ctrl.Claim(ctx, in.Code) })
+}
+
+// Unlink removes the bridge from its Plex account.
+func (a *PlexBridgeAdmin) Unlink(w http.ResponseWriter, r *http.Request) {
+	a.act(w, r, a.ctrl.Unlink)
+}
+
+// Sync asks plex.tv again who may use the bridge.
+func (a *PlexBridgeAdmin) Sync(w http.ResponseWriter, r *http.Request) {
+	a.act(w, r, a.ctrl.Sync)
+}
+
+func (a *PlexBridgeAdmin) act(w http.ResponseWriter, r *http.Request, fn func(context.Context) error) {
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	if err := fn(ctx); err != nil {
+		writeBridgeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	a.Get(w, r)
 }

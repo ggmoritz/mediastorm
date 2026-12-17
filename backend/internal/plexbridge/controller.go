@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"log"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -21,10 +23,107 @@ type Controller struct {
 
 // Status describes the bridge for the admin page.
 type Status struct {
-	Running   bool   `json:"running"`
-	Port      int    `json:"port,omitempty"`
-	MachineID string `json:"machineId,omitempty"`
-	Error     string `json:"error,omitempty"`
+	Running   bool           `json:"running"`
+	Port      int            `json:"port,omitempty"`
+	MachineID string         `json:"machineId,omitempty"`
+	Error     string         `json:"error,omitempty"`
+	PlexTV    *AccountStatus `json:"plexTv,omitempty"`
+}
+
+// AccountStatus describes the link to plex.tv.
+type AccountStatus struct {
+	Linked      bool          `json:"linked"`
+	Owner       string        `json:"owner,omitempty"`
+	PlexPass    bool          `json:"plexPass,omitempty"`
+	LinkURL     string        `json:"linkUrl,omitempty"` // waiting for the owner to approve here
+	Users       []AccountUser `json:"users,omitempty"`
+	Published   []string      `json:"published,omitempty"`
+	Listed      bool          `json:"listed,omitempty"`  // plex.tv lists the server to the owner
+	Present     bool          `json:"present,omitempty"` // the event stream is open
+	Certificate *time.Time    `json:"certificate,omitempty"`
+	Synced      *time.Time    `json:"synced,omitempty"`
+	Error       string        `json:"error,omitempty"`
+}
+
+// AccountUser is someone plex.tv lets use the server.
+type AccountUser struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Owner      bool   `json:"owner,omitempty"`
+	Home       bool   `json:"home,omitempty"`
+	Restricted bool   `json:"restricted,omitempty"`
+}
+
+var errNotRunning = errors.New("the Plex bridge is not running")
+
+func (c *Controller) current() (*Server, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.server == nil {
+		return nil, errNotRunning
+	}
+	return c.server, nil
+}
+
+// Link starts linking with a Plex account and returns the plex.tv page where
+// the owner approves it.
+func (c *Controller) Link() (string, error) {
+	s, err := c.current()
+	if err != nil {
+		return "", err
+	}
+	return s.link.startLink()
+}
+
+// Claim links with a code from plex.tv/claim.
+func (c *Controller) Claim(ctx context.Context, code string) error {
+	s, err := c.current()
+	if err != nil {
+		return err
+	}
+	return s.link.claim(ctx, "", strings.TrimSpace(code))
+}
+
+// Unlink removes the server from its Plex account.
+func (c *Controller) Unlink(ctx context.Context) error {
+	s, err := c.current()
+	if err != nil {
+		return err
+	}
+	return s.link.unlink(ctx)
+}
+
+// Sync asks plex.tv again who may use the server.
+func (c *Controller) Sync(ctx context.Context) error {
+	s, err := c.current()
+	if err != nil {
+		return err
+	}
+	return s.link.sync(ctx)
+}
+
+func (l *link) status() *AccountStatus {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	st := &AccountStatus{Linked: l.st.ServerToken != "", Owner: l.st.OwnerName, PlexPass: l.st.Subscription, Published: l.published, Listed: l.listed, Present: l.present.Load(), Error: l.lastErr}
+	if l.pin != nil {
+		st.LinkURL = l.pin.url
+	}
+	if !st.Linked {
+		return st
+	}
+	for _, m := range l.st.Members {
+		st.Users = append(st.Users, AccountUser{ID: strconv.FormatInt(m.ID, 10), Name: m.Name, Owner: m.Owner, Home: m.Home, Restricted: m.Restricted})
+	}
+	if c := l.cert.Load(); c != nil && c.Leaf != nil {
+		t := c.Leaf.NotAfter
+		st.Certificate = &t
+	}
+	if !l.st.Synced.IsZero() {
+		t := l.st.Synced
+		st.Synced = &t
+	}
+	return st
 }
 
 // NewController returns a controller that starts nothing until Configure.
@@ -85,6 +184,7 @@ func (c *Controller) Status() Status {
 	var st Status
 	if c.server != nil {
 		st.Running, st.Port, st.MachineID = true, c.server.port(), c.server.machineID
+		st.PlexTV = c.server.link.status()
 	}
 	if c.lastErr != nil {
 		st.Error = c.lastErr.Error()
