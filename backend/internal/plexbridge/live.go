@@ -195,7 +195,7 @@ func (s *Server) handleTune(w http.ResponseWriter, r *http.Request) {
 func (s *Server) subscriptionNode(r *http.Request, l *live) *node {
 	on := s.liveNode(l)
 	if l.airing != nil {
-		on = s.programmeNode(*l.airing)
+		on = s.programmeNode(r, *l.airing)
 	}
 	return el("MediaSubscription").set("key", text(s.ids.brief("live:"+l.id))).set("type", 4).set("createdAt", l.created.Unix()).
 		set("title", "This Episode").set("airingsType", "New Airings Only").set("channelIdentifier", s.channelKey(l.channel)).

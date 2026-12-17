@@ -726,7 +726,7 @@
         </div>
         <div class="section-content">
             <p class="text-muted jf-intro">
-                Serve a Plex-compatible server so Plex apps can browse and play. The bridge is not linked to plex.tv yet: only apps that can add a server by its address reach it, without signing in, from the networks you allow below.
+                Serve a Plex-compatible server so Plex apps can browse and play. Link it with a Plex account and the apps find it after signing in, as they find a Plex server; without a link, only apps that can add a server by its address reach it, from the networks you allow below.
                 How streams are prepared follows the playback settings of the Jellyfin bridge, which need not be running.
             </p>
             <div class="jf-group jf-enable">
@@ -763,9 +763,27 @@
                     </div>
                 </div>
             </div>
+            <div class="jf-group" id="plexBridgeAccount">
+                <h3 class="jf-group-title">Plex Account</h3>
+                <p class="jf-group-description">Who may use the bridge is managed at plex.tv, with Plex Home and sharing, as for a Plex server. Here you choose which profile each of them sees; someone without a profile is refused.</p>
+                <p id="plexBridgeAccountText" class="form-hint"></p>
+                <div class="jf-account-actions">
+                    <button class="btn btn-primary" id="plexBridgeLinkBtn" onclick="linkPlexBridge()">Link with Plex</button>
+                    <input class="form-input" id="plexBridgeClaim" type="text" autocomplete="off" placeholder="or a code from plex.tv/claim">
+                    <button class="btn btn-secondary" id="plexBridgeClaimBtn" onclick="claimPlexBridge()">Use Code</button>
+                    <button class="btn btn-secondary" id="plexBridgeSyncBtn" onclick="plexBridgeAction('sync')">Refresh Users</button>
+                    <button class="btn btn-danger" id="plexBridgeUnlinkBtn" onclick="unlinkPlexBridge()">Unlink</button>
+                </div>
+                <div id="plexBridgeUsers" class="jf-grid"></div>
+                <div class="form-group jf-publish">
+                    <label class="form-label" for="plexBridgePublish">Published Addresses</label>
+                    <input class="form-input" id="plexBridgePublish" type="text" autocomplete="off" placeholder="this host's LAN addresses">
+                    <p class="form-hint">Where apps reach the bridge, such as http://192.168.1.5:32400, separated by commas. In a Docker bridge network, give the host's address and the published port. plex.tv adds secure plex.direct addresses itself.</p>
+                </div>
+            </div>
             <div class="jf-group">
                 <h3 class="jf-group-title">Access Without Sign-in</h3>
-                <p class="jf-group-description">Both fields are needed. Until they are filled in, the bridge refuses every app.</p>
+                <p class="jf-group-description">Both fields are needed. Until they are filled in, only people of the linked Plex account get in.</p>
                 <div class="jf-grid">
                     <div class="form-group jf-warning">
                         <label class="form-label" for="plexBridgeNetworks">Networks<span class="jf-warning-badge">Security</span></label>
@@ -2544,6 +2562,11 @@
     }
     :is(#jellyfinBridgeSection, #plexBridgeSection) .jf-status { margin: 0.75rem 0 0; padding-top: 0.75rem; border-top: 1px solid var(--border); }
     :is(#jellyfinBridgeSection, #plexBridgeSection) .jf-actions { display: flex; justify-content: flex-end; }
+    #plexBridgeSection .jf-account-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin: 0.75rem 0 1rem; }
+    #plexBridgeSection .jf-account-actions .form-input { flex: 1 1 14rem; width: auto; min-width: 0; }
+    #plexBridgeSection #plexBridgeUsers:not(:empty) { margin-bottom: 1rem; }
+    #plexBridgeSection .jf-publish { margin: 0; }
+    #plexBridgeSection .jf-error { color: var(--danger); }
     #jellyfinBridgeSection .jf-webclient { margin: 0 0 1rem; font-size: 0.8rem; color: var(--text-secondary); }
     #jellyfinBridgeSection .jf-webclient-state { margin: 0 0 0.6rem; padding: 0.5rem 0.75rem; border-radius: 8px; border: 1px solid var(--border); font-weight: 500; }
     #jellyfinBridgeSection .jf-webclient-state.found { color: var(--success); border-color: rgba(34, 197, 94, 0.35); }
@@ -3675,6 +3698,8 @@
         const select = document.getElementById('plexBridgeProfile');
         select.replaceChildren(new Option('None', ''), ...userProfiles.map(p => new Option(p.name || p.id, p.id)));
         select.value = s.localProfileId || '';
+        document.getElementById('plexBridgePublish').value = (s.publishUrls || []).join(', ');
+        renderPlexAccount(st);
 
         const badge = document.getElementById('plexBridgeStatusBadge');
         const text = document.getElementById('plexBridgeStatusText');
@@ -3695,6 +3720,122 @@
         }
     }
 
+    // The link to plex.tv: state, people and their profiles.
+    let plexBridgePoll = null;
+
+    function renderPlexAccount(st) {
+        const a = st.plexTv || {};
+        const text = document.getElementById('plexBridgeAccountText');
+        const on = !!st.running;
+        const show = (id, visible, enabled = true) => {
+            const el = document.getElementById(id);
+            el.style.display = visible ? '' : 'none'; // .btn sets its own display
+            el.disabled = !enabled;
+        };
+        show('plexBridgeLinkBtn', !a.linked, on);
+        show('plexBridgeClaim', !a.linked, on);
+        show('plexBridgeClaimBtn', !a.linked, on);
+        show('plexBridgeSyncBtn', !!a.linked, on);
+        show('plexBridgeUnlinkBtn', !!a.linked, on);
+        if (!on) {
+            text.textContent = 'Turn the bridge on to link it with a Plex account.';
+        } else if (a.linked) {
+            const parts = ['Linked to the Plex account ' + (a.owner || '') + (a.plexPass ? ' (Plex Pass).' : '.')];
+            parts.push(a.listed ? 'plex.tv lists the server' + (a.published && a.published.length ? ' at ' + a.published.join(', ') : '') + '.' : 'plex.tv does not list the server yet.');
+            parts.push(a.present ? 'It is online at plex.tv.' : 'Not connected to plex.tv right now.');
+            parts.push(a.certificate ? 'Secure connections until ' + new Date(a.certificate).toLocaleDateString() + '.' : 'No certificate for secure connections yet; some apps need one.');
+            text.textContent = parts.join(' ');
+        } else if (a.linkUrl) {
+            const link = document.createElement('a');
+            link.href = a.linkUrl;
+            link.target = '_blank';
+            link.rel = 'noopener';
+            link.textContent = 'plex.tv';
+            text.replaceChildren('Waiting for you to approve the link at ', link, '. Sign in there with the account the server shall belong to.');
+        } else {
+            text.textContent = 'Not linked: Plex apps that sign in do not see the bridge.';
+        }
+        if (a.error) {
+            const err = document.createElement('span');
+            err.className = 'jf-error';
+            err.textContent = ' ' + a.error;
+            text.append(err);
+        }
+        const box = document.getElementById('plexBridgeUsers');
+        const mapped = plexBridgeState.settings.profiles || {};
+        box.replaceChildren(...(a.users || []).map(u => {
+            const group = document.createElement('div');
+            group.className = 'form-group';
+            const label = document.createElement('label');
+            label.className = 'form-label';
+            label.htmlFor = 'plexBridgeUser' + u.id;
+            label.textContent = u.name + (u.owner ? ' (owner)' : u.restricted ? ' (managed)' : u.home ? ' (Plex Home)' : ' (shared)');
+            const select = document.createElement('select');
+            select.className = 'form-input';
+            select.id = label.htmlFor;
+            select.dataset.plexUser = u.id;
+            select.replaceChildren(new Option('No access', ''), ...userProfiles.map(p => new Option(p.name || p.id, p.id)));
+            select.value = mapped[u.id] || '';
+            group.append(label, select);
+            return group;
+        }));
+        clearTimeout(plexBridgePoll);
+        if (on && !a.linked && a.linkUrl) plexBridgePoll = setTimeout(loadPlexBridge, 3000);
+    }
+
+    function plexBridgeProfiles() {
+        const out = { ...(plexBridgeState.settings.profiles || {}) };
+        document.querySelectorAll('#plexBridgeUsers select').forEach(s => { out[s.dataset.plexUser] = s.value; });
+        return out;
+    }
+
+    async function plexBridgeAction(action, body) {
+        const response = await fetch(basePath + '/api/plex-bridge/' + action, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body || {})
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+            showToast(data.error || 'plex.tv did not answer', 'error');
+            return null;
+        }
+        if (data.settings) {
+            plexBridgeState = data;
+            renderPlexBridge();
+        }
+        return data;
+    }
+
+    async function linkPlexBridge() {
+        // Opened before the request: browsers block windows opened later.
+        const win = window.open('', '_blank');
+        const data = await plexBridgeAction('link');
+        if (!data || !data.url) {
+            if (win) win.close();
+            return;
+        }
+        if (win) {
+            win.opener = null;
+            win.location = data.url;
+        }
+        await loadPlexBridge();
+    }
+
+    async function claimPlexBridge() {
+        const input = document.getElementById('plexBridgeClaim');
+        if (!input.value.trim()) return;
+        if (await plexBridgeAction('claim', { code: input.value.trim() })) {
+            input.value = '';
+            showToast('Linked with Plex');
+        }
+    }
+
+    async function unlinkPlexBridge() {
+        if (!confirm('Unlink the bridge from its Plex account? Plex apps that signed in will no longer find it.')) return;
+        if (await plexBridgeAction('unlink')) showToast('Unlinked from Plex');
+    }
+
     async function savePlexBridge() {
         if (!plexBridgeState) return;
         const value = id => document.getElementById(id).value.trim();
@@ -3705,7 +3846,9 @@
             host: value('plexBridgeHost'),
             serverName: value('plexBridgeName'),
             localNetworks: value('plexBridgeNetworks').split(',').map(v => v.trim()).filter(Boolean),
-            localProfileId: value('plexBridgeProfile')
+            localProfileId: value('plexBridgeProfile'),
+            publishUrls: value('plexBridgePublish').split(',').map(v => v.trim()).filter(Boolean),
+            profiles: plexBridgeProfiles()
         };
         const btn = document.getElementById('plexBridgeSaveBtn');
         btn.disabled = true;

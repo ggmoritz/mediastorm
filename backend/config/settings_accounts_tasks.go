@@ -135,6 +135,15 @@ type PlexBridgeSettings struct {
 	// LocalProfileID. Both empty (the default): everyone signs in.
 	LocalNetworks  []string `json:"localNetworks,omitempty"`
 	LocalProfileID string   `json:"localProfileId,omitempty"`
+	// Profiles maps the people of the linked Plex account to profiles:
+	// Plex user ID to profile ID. Someone without an entry cannot use the
+	// server, even when plex.tv shares it with them.
+	Profiles map[string]string `json:"profiles,omitempty"`
+	// PublishURLs are the addresses published at plex.tv, such as
+	// http://192.168.1.5:32400. Empty: the host's private IPv4 addresses
+	// with the port; behind Docker's bridge network that is the
+	// container's, so set the host's here.
+	PublishURLs []string `json:"publishUrls,omitempty"`
 }
 
 // JellyfinBridgeSettings controls the optional Jellyfin-compatible server that

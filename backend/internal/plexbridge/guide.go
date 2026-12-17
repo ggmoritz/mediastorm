@@ -110,16 +110,9 @@ func (s *Server) handleLineup(w http.ResponseWriter, r *http.Request) {
 	for _, ch := range channels {
 		key := s.channelKey(ch)
 		c.add(el("Channel").set("id", key).set("key", key).set("identifier", key).set("gridKey", key).set("title", ch.Name).set("callSign", ch.Name).
-			opt("vcn", ch.ChannelNumber).opt("number", ch.ChannelNumber).opt("thumb", s.channelThumb(ch.ID, ch.ImageTags[dto.ImagePrimary])))
+			opt("vcn", ch.ChannelNumber).opt("number", ch.ChannelNumber).opt("thumb", s.channelThumb(r, ch.ID, ch.ImageTags[dto.ImagePrimary])))
 	}
 	reply(w, r, c)
-}
-
-func (s *Server) channelThumb(guid, tag string) string {
-	if guid == "" || tag == "" {
-		return ""
-	}
-	return s.itemKey(guid) + "/thumb/" + version(tag)
 }
 
 func (s *Server) programmes(r *http.Request, q url.Values) ([]dto.BaseItemDto, error) {
@@ -155,7 +148,7 @@ func (s *Server) handleGrid(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, it := range items {
-			c.add(s.programmeNode(it))
+			c.add(s.programmeNode(r, it))
 		}
 	}
 	reply(w, r, c)
@@ -228,13 +221,13 @@ func (s *Server) gridQuery(r *http.Request, now time.Time) (url.Values, bool) {
 
 // programmeNode describes a programme and, in its Media, when and where it is
 // on. Programmes are many and soon over, so their numbers are not stored.
-func (s *Server) programmeNode(it dto.BaseItemDto) *node {
+func (s *Server) programmeNode(r *http.Request, it dto.BaseItemDto) *node {
 	num := text(s.ids.brief(it.ID))
 	n := (&node{xml: "Video", json: "Metadata"}).set("ratingKey", num).set("key", "/"+epgID+"/metadata/"+num).set("guid", "local://"+num)
 	thumb := ""
 	switch tag := it.ImageTags[dto.ImagePrimary]; {
 	case tag != "" && tag == it.ChannelPrimaryImageTag: // no picture of its own: the core gives the channel's logo
-		thumb = s.channelThumb(it.ChannelID, tag)
+		thumb = s.channelThumb(nil, it.ChannelID, tag) // apps load it through the photo transcoder
 	case tag != "":
 		thumb = "/library/metadata/" + num + "/thumb/" + version(tag)
 	}
@@ -258,7 +251,7 @@ func (s *Server) programmeNode(it dto.BaseItemDto) *node {
 		n.set("addedAt", it.StartDate.Unix()).set("onAir", airing)
 		n.add(el("Media").set("id", num).set("beginsAt", it.StartDate.Unix()).set("endsAt", it.EndDate.Unix()).set("duration", millis(it.RunTimeTicks)).
 			set("channelID", channel).set("channelIdentifier", channel).set("channelCallSign", it.ChannelName).set("channelTitle", it.ChannelName).
-			opt("channelVcn", it.ChannelNumber).opt("channelThumb", s.channelThumb(it.ChannelID, it.ChannelPrimaryImageTag)).
+			opt("channelVcn", it.ChannelNumber).opt("channelThumb", s.channelThumb(r, it.ChannelID, it.ChannelPrimaryImageTag)).
 			set("onAir", airing).set("origin", "livetv").set("protocol", "livetv"))
 	}
 	s.tags(n, dto.BaseItemDto{Genres: it.Genres}, false)
@@ -268,7 +261,7 @@ func (s *Server) programmeNode(it dto.BaseItemDto) *node {
 func (s *Server) handleProgramme(w http.ResponseWriter, r *http.Request) {
 	if guid, ok := s.guid(pathVar(r, "id")); ok {
 		if it, err := s.item(r, guid); err == nil && it.Type == dto.KindProgram {
-			reply(w, r, container().set("identifier", epgID).add(s.programmeNode(it)))
+			reply(w, r, container().set("identifier", epgID).add(s.programmeNode(r, it)))
 			return
 		}
 	}
@@ -308,7 +301,7 @@ func (s *Server) handleDiscover(w http.ResponseWriter, r *http.Request) {
 			hub.set("promoted", true)
 		}
 		for _, it := range items {
-			hub.add(s.programmeNode(it))
+			hub.add(s.programmeNode(r, it))
 		}
 		c.add(hub)
 	}

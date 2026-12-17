@@ -300,6 +300,7 @@ func (app *serverApp) registerAccountMediaAndShareRoutes() {
 				current, _ := app.cfgManager.Load()
 				return current.Transmux.FFmpegPath
 			},
+			PlexTV: os.Getenv("MEDIASTORM_PLEXTV_URL"), // tests only
 		})
 		if app.settings.PlexBridge.Enabled {
 			_ = app.plexBridge.Apply(app.settings.PlexBridge) // logged, shown on the admin page

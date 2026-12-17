@@ -169,8 +169,23 @@ type plexBridgeController struct{ c *plexbridge.Controller }
 func (a plexBridgeController) Apply(cfg config.PlexBridgeSettings) error { return a.c.Apply(cfg) }
 
 func (a plexBridgeController) Status() handlers.PlexBridgeStatus {
-	return handlers.PlexBridgeStatus(a.c.Status())
+	st := a.c.Status()
+	out := handlers.PlexBridgeStatus{Running: st.Running, Port: st.Port, MachineID: st.MachineID, Error: st.Error}
+	if st.PlexTV != nil {
+		out.PlexTV = st.PlexTV
+	}
+	return out
 }
+
+func (a plexBridgeController) Link() (string, error) { return a.c.Link() }
+
+func (a plexBridgeController) Claim(ctx context.Context, code string) error {
+	return a.c.Claim(ctx, code)
+}
+
+func (a plexBridgeController) Unlink(ctx context.Context) error { return a.c.Unlink(ctx) }
+
+func (a plexBridgeController) Sync(ctx context.Context) error { return a.c.Sync(ctx) }
 
 // bridgeWatchRooms hands the watch rooms to the Jellyfin bridge (SyncPlay)
 // only when they exist: a nil *Service in the interface would look set.
