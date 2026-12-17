@@ -709,6 +709,81 @@
             </div>
         </div>
     </div>
+
+    <!-- Plex Bridge Section -->
+    <div class="section" id="plexBridgeSection">
+        <div class="section-header" onclick="toggleSection(this)">
+            <div class="section-title">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8M12 17v4"/>
+                </svg>
+                Plex Bridge
+            </div>
+            <span id="plexBridgeStatusBadge" class="status-badge"></span>
+            <svg class="section-toggle" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="6 9 12 15 18 9"/>
+            </svg>
+        </div>
+        <div class="section-content">
+            <p class="text-muted jf-intro">
+                Serve a Plex-compatible server so Plex apps can browse and play. The bridge is not linked to plex.tv yet: only apps that can add a server by its address reach it, without signing in, from the networks you allow below.
+                How streams are prepared follows the playback settings of the Jellyfin bridge, which need not be running.
+            </p>
+            <div class="jf-group jf-enable">
+                <div class="jf-toggle-field">
+                    <div class="jf-toggle-copy">
+                        <label class="form-label" for="plexBridgeEnabled">Enable Plex Bridge</label>
+                        <p class="form-hint">Runs the bridge listener. Turning it off stops it at once and closes the port.</p>
+                    </div>
+                    <label class="toggle" aria-label="Enable Plex Bridge">
+                        <input id="plexBridgeEnabled" type="checkbox" onchange="savePlexBridge()">
+                        <span class="toggle-slider"></span>
+                    </label>
+                </div>
+                <p id="plexBridgeStatusText" class="form-hint jf-status"></p>
+            </div>
+            <div class="jf-group">
+                <h3 class="jf-group-title">Connection</h3>
+                <p class="jf-group-description">Where Plex apps reach the bridge. Changes restart the listener.</p>
+                <div class="jf-grid">
+                    <div class="form-group">
+                        <label class="form-label" for="plexBridgePort">Port</label>
+                        <input class="form-input" id="plexBridgePort" type="number" min="1" max="65535" placeholder="32400">
+                        <p class="form-hint">Plex apps try 32400 by themselves. Choose another one if a Plex server runs on this host.</p>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label" for="plexBridgeHost">Listen Address</label>
+                        <input class="form-input" id="plexBridgeHost" type="text" autocomplete="off" placeholder="all addresses">
+                        <p class="form-hint">Leave empty to listen on every address of this host.</p>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label" for="plexBridgeName">Server Name</label>
+                        <input class="form-input" id="plexBridgeName" type="text" autocomplete="off" placeholder="mediastorm">
+                        <p class="form-hint">Shown in the apps.</p>
+                    </div>
+                </div>
+            </div>
+            <div class="jf-group">
+                <h3 class="jf-group-title">Access Without Sign-in</h3>
+                <p class="jf-group-description">Both fields are needed. Until they are filled in, the bridge refuses every app.</p>
+                <div class="jf-grid">
+                    <div class="form-group jf-warning">
+                        <label class="form-label" for="plexBridgeNetworks">Networks<span class="jf-warning-badge">Security</span></label>
+                        <input class="form-input" id="plexBridgeNetworks" type="text" autocomplete="off" placeholder="e.g. 192.168.1.0/24, 10.0.0.2">
+                        <p class="form-hint">Every device with one of these addresses can browse, play and change the watched state as the profile. Requests through a reverse proxy are refused.</p>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label" for="plexBridgeProfile">Profile</label>
+                        <select class="form-input" id="plexBridgeProfile"></select>
+                        <p class="form-hint">Whose libraries, progress and Live TV those devices see.</p>
+                    </div>
+                </div>
+            </div>
+            <div class="jf-actions">
+                <button class="btn btn-primary" id="plexBridgeSaveBtn" onclick="savePlexBridge()">Save Bridge Settings</button>
+            </div>
+        </div>
+    </div>
     {{end}}
 
 </div>
@@ -2436,39 +2511,39 @@
         text-overflow: ellipsis;
         white-space: nowrap;
     }
-    /* Jellyfin Bridge section: same layout as the Settings page (subgroup
+    /* Jellyfin and Plex Bridge sections: same layout as the Settings page (subgroup
        cards, two-column field grid, hints under each field). */
-    #jellyfinBridgeSection .jf-intro { margin-bottom: 1rem; }
-    #jellyfinBridgeSection .jf-group {
+    :is(#jellyfinBridgeSection, #plexBridgeSection) .jf-intro { margin-bottom: 1rem; }
+    :is(#jellyfinBridgeSection, #plexBridgeSection) .jf-group {
         margin: 0 0 1rem;
         padding: 1rem;
         border: 1px solid var(--border);
         border-radius: 10px;
         background: color-mix(in srgb, var(--accent) 8%, transparent);
     }
-    #jellyfinBridgeSection .jf-group-title { margin: 0 0 0.25rem; font-size: 0.9rem; font-weight: 600; }
-    #jellyfinBridgeSection .jf-group-description { margin: 0 0 1rem; font-size: 0.8rem; color: var(--text-secondary); }
-    #jellyfinBridgeSection .jf-grid {
+    :is(#jellyfinBridgeSection, #plexBridgeSection) .jf-group-title { margin: 0 0 0.25rem; font-size: 0.9rem; font-weight: 600; }
+    :is(#jellyfinBridgeSection, #plexBridgeSection) .jf-group-description { margin: 0 0 1rem; font-size: 0.8rem; color: var(--text-secondary); }
+    :is(#jellyfinBridgeSection, #plexBridgeSection) .jf-grid {
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 1rem 1.5rem;
     }
-    #jellyfinBridgeSection .form-group { margin: 0; }
-    #jellyfinBridgeSection .form-hint { margin-top: 0.3rem; line-height: 1.35; }
-    #jellyfinBridgeSection .jf-toggle-field { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
-    #jellyfinBridgeSection .jf-toggle-copy { flex: 1; min-width: 0; }
-    #jellyfinBridgeSection .jf-toggle-copy .form-label { margin-bottom: 0; }
-    #jellyfinBridgeSection .jf-toggle-field .toggle { position: relative; display: inline-block; flex: 0 0 44px; width: 44px; height: 24px; margin-top: 0.1rem; cursor: pointer; }
-    #jellyfinBridgeSection .jf-toggle-field .toggle input { opacity: 0; width: 0; height: 0; position: absolute; }
-    #jellyfinBridgeSection .jf-toggle-field .toggle-slider { position: absolute; inset: 0; }
-    #jellyfinBridgeSection .jf-warning .form-hint { color: var(--danger); }
-    #jellyfinBridgeSection .jf-warning-badge {
+    :is(#jellyfinBridgeSection, #plexBridgeSection) .form-group { margin: 0; }
+    :is(#jellyfinBridgeSection, #plexBridgeSection) .form-hint { margin-top: 0.3rem; line-height: 1.35; }
+    :is(#jellyfinBridgeSection, #plexBridgeSection) .jf-toggle-field { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
+    :is(#jellyfinBridgeSection, #plexBridgeSection) .jf-toggle-copy { flex: 1; min-width: 0; }
+    :is(#jellyfinBridgeSection, #plexBridgeSection) .jf-toggle-copy .form-label { margin-bottom: 0; }
+    :is(#jellyfinBridgeSection, #plexBridgeSection) .jf-toggle-field .toggle { position: relative; display: inline-block; flex: 0 0 44px; width: 44px; height: 24px; margin-top: 0.1rem; cursor: pointer; }
+    :is(#jellyfinBridgeSection, #plexBridgeSection) .jf-toggle-field .toggle input { opacity: 0; width: 0; height: 0; position: absolute; }
+    :is(#jellyfinBridgeSection, #plexBridgeSection) .jf-toggle-field .toggle-slider { position: absolute; inset: 0; }
+    :is(#jellyfinBridgeSection, #plexBridgeSection) .jf-warning .form-hint { color: var(--danger); }
+    :is(#jellyfinBridgeSection, #plexBridgeSection) .jf-warning-badge {
         margin-left: 0.4rem; padding: 0.05rem 0.4rem; border-radius: 9999px;
         font-size: 0.68rem; font-weight: 600; color: var(--danger);
         border: 1px solid currentColor; vertical-align: middle;
     }
-    #jellyfinBridgeSection .jf-status { margin: 0.75rem 0 0; padding-top: 0.75rem; border-top: 1px solid var(--border); }
-    #jellyfinBridgeSection .jf-actions { display: flex; justify-content: flex-end; }
+    :is(#jellyfinBridgeSection, #plexBridgeSection) .jf-status { margin: 0.75rem 0 0; padding-top: 0.75rem; border-top: 1px solid var(--border); }
+    :is(#jellyfinBridgeSection, #plexBridgeSection) .jf-actions { display: flex; justify-content: flex-end; }
     #jellyfinBridgeSection .jf-webclient { margin: 0 0 1rem; font-size: 0.8rem; color: var(--text-secondary); }
     #jellyfinBridgeSection .jf-webclient-state { margin: 0 0 0.6rem; padding: 0.5rem 0.75rem; border-radius: 8px; border: 1px solid var(--border); font-weight: 500; }
     #jellyfinBridgeSection .jf-webclient-state.found { color: var(--success); border-color: rgba(34, 197, 94, 0.35); }
@@ -2492,7 +2567,7 @@
     #jellyfinBridgeSection .jf-test-results .skip .jf-check-state { color: var(--text-secondary); }
     #jellyfinBridgeSection .jf-test-results .jf-check-name { font-weight: 600; margin-right: 0.35rem; }
     @media (max-width: 900px) {
-        #jellyfinBridgeSection .jf-grid { grid-template-columns: 1fr; }
+        :is(#jellyfinBridgeSection, #plexBridgeSection) .jf-grid { grid-template-columns: 1fr; }
     }
 
     /* Toggle switch styling */
@@ -3204,7 +3279,7 @@
             await Promise.all([...accountLoads, loadScheduledTasks(), ...(isAdmin ? [loadWorkers()] : [])]);
         } else if (isIntegrationsPage) {
             const accountLoads = isAdmin
-                ? [loadPlexAccounts(), loadTraktAccounts(), loadMdblistAccounts(), loadSimklAccounts(), loadScrobAccounts(), loadJellyfinAccounts(), loadJellyfinBridge()]
+                ? [loadPlexAccounts(), loadTraktAccounts(), loadMdblistAccounts(), loadSimklAccounts(), loadScrobAccounts(), loadJellyfinAccounts(), loadJellyfinBridge(), loadPlexBridge()]
                 : [loadPlexAccounts(), loadTraktAccounts(), loadMdblistAccounts(), loadSimklAccounts(), loadScrobAccounts(), loadJellyfinAccounts()];
             await Promise.all(accountLoads);
         } else {
@@ -3569,6 +3644,89 @@
         } catch (err) {
             showToast(err.message, 'error');
             document.getElementById('jellyfinBridgeEnabled').checked = !!jellyfinBridgeState.settings.enabled;
+        } finally {
+            btn.disabled = false;
+        }
+    }
+
+    // ========== Plex Bridge ==========
+    let plexBridgeState = null;
+
+    async function loadPlexBridge() {
+        if (!document.getElementById('plexBridgeSection')) return;
+        try {
+            const response = await fetch(basePath + '/api/plex-bridge');
+            if (!response.ok) throw new Error(await response.text());
+            plexBridgeState = await response.json();
+            renderPlexBridge();
+        } catch (err) {
+            console.error('Failed to load Plex bridge:', err);
+            document.getElementById('plexBridgeStatusText').textContent = 'Could not load the bridge settings.';
+        }
+    }
+
+    function renderPlexBridge() {
+        const s = plexBridgeState.settings, st = plexBridgeState.status || {};
+        document.getElementById('plexBridgeEnabled').checked = !!s.enabled;
+        document.getElementById('plexBridgePort').value = s.port || '';
+        document.getElementById('plexBridgeHost').value = s.host || '';
+        document.getElementById('plexBridgeName').value = s.serverName || '';
+        document.getElementById('plexBridgeNetworks').value = (s.localNetworks || []).join(', ');
+        const select = document.getElementById('plexBridgeProfile');
+        select.replaceChildren(new Option('None', ''), ...userProfiles.map(p => new Option(p.name || p.id, p.id)));
+        select.value = s.localProfileId || '';
+
+        const badge = document.getElementById('plexBridgeStatusBadge');
+        const text = document.getElementById('plexBridgeStatusText');
+        if (st.running) {
+            badge.className = 'status-badge online';
+            badge.textContent = 'Running';
+            const address = document.createElement('code');
+            address.textContent = 'http://' + window.location.hostname + ':' + st.port;
+            text.replaceChildren('Listening on port ' + st.port + '. Its address is ', address, '.');
+        } else if (s.enabled && st.error) {
+            badge.className = 'status-badge offline';
+            badge.textContent = 'Error';
+            text.textContent = 'Not running: ' + st.error;
+        } else {
+            badge.className = 'status-badge';
+            badge.textContent = 'Off';
+            text.textContent = 'The bridge is off; no port is opened.';
+        }
+    }
+
+    async function savePlexBridge() {
+        if (!plexBridgeState) return;
+        const value = id => document.getElementById(id).value.trim();
+        const next = {
+            ...plexBridgeState.settings,
+            enabled: document.getElementById('plexBridgeEnabled').checked,
+            port: Number(value('plexBridgePort')) || 0,
+            host: value('plexBridgeHost'),
+            serverName: value('plexBridgeName'),
+            localNetworks: value('plexBridgeNetworks').split(',').map(v => v.trim()).filter(Boolean),
+            localProfileId: value('plexBridgeProfile')
+        };
+        const btn = document.getElementById('plexBridgeSaveBtn');
+        btn.disabled = true;
+        try {
+            const response = await fetch(basePath + '/api/plex-bridge', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(next)
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(data.error || 'Save failed');
+            plexBridgeState = data;
+            renderPlexBridge();
+            if (data.settings.enabled && !data.status.running) {
+                showToast('Saved, but the bridge did not start: ' + (data.status.error || 'unknown error'), 'error');
+            } else {
+                showToast(data.status.running ? 'Plex bridge saved and running' : 'Plex bridge turned off');
+            }
+        } catch (err) {
+            showToast(err.message, 'error');
+            document.getElementById('plexBridgeEnabled').checked = !!plexBridgeState.settings.enabled;
         } finally {
             btn.disabled = false;
         }
