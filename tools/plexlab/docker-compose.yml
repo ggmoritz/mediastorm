@@ -1,0 +1,79 @@
+# The reference: a real Plex Media Server with the synthetic library.
+# PLEX_CLAIM is only set when the server joins the test account (README).
+name: plexlab
+services:
+  pms:
+    image: plexinc/pms-docker@sha256:78be67b5a53da4ca21c9c78614486b9e54a39715f2c4eb558b451c7ff49e02ff
+    hostname: plexlab-pms
+    environment:
+      TZ: Europe/Berlin
+      PLEX_CLAIM: ${PLEX_CLAIM:-}
+      # Addresses plex.tv hands to clients; the recorder sits in front.
+      ADVERTISE_IP: ${ADVERTISE_IP:-}
+      # An unclaimed server answers without a token only to these networks.
+      ALLOWED_NETWORKS: 127.0.0.1/32,172.16.0.0/12,192.168.0.0/16
+    ports:
+      - "127.0.0.1:32500:32400"
+    volumes:
+      - pms-config:/config
+      - ./lab/media:/data:ro
+    tmpfs:
+      - /transcode
+  # Emulators for the official Android apps: docker compose --profile android
+  # run --rm phone setup.sh (once), then up phone or up tv.
+  phone: &android
+    profiles: [android]
+    build: android
+    image: plexlab-android
+    environment: { AVD: phone }
+    devices: [/dev/kvm]
+    shm_size: 1g
+    stop_grace_period: 90s
+    volumes:
+      - android:/sdk
+    ports:
+      - "127.0.0.1:5565:5555"
+  tv:
+    <<: *android
+    environment: { AVD: tv }
+    ports:
+      - "127.0.0.1:5575:5555"
+  # What is tested: mediastorm from a worktree with the same library.
+  # docker compose --profile bridge up -d; restart bridge after a change.
+  bridge-db:
+    profiles: [bridge]
+    image: postgres:16-alpine
+    environment: { POSTGRES_DB: mediastorm, POSTGRES_USER: mediastorm, POSTGRES_PASSWORD: lab }
+    volumes:
+      - bridge-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mediastorm"]
+      interval: 2s
+      retries: 30
+  bridge:
+    profiles: [bridge]
+    build: bridge
+    depends_on: { bridge-db: { condition: service_healthy } }
+    environment:
+      TZ: Europe/Berlin
+      STRMR_CONFIG: /data-dir/settings.json
+      DATABASE_URL: postgres://mediastorm:lab@bridge-db:5432/mediastorm?sslmode=disable
+      # Never the real plex.tv: the lab's stand-in ("plexlab plextv").
+      MEDIASTORM_PLEXTV_URL: ${PLEXLAB_PLEXTV_BRIDGE:-http://host.docker.internal:32700}
+    volumes:
+      - ${MEDIASTORM_SRC:-../..}/backend:/src
+      - bridge-data:/data-dir
+      - bridge-cache:/root/.cache
+      - bridge-mod:/go/pkg/mod
+      - ./lab/media:/data:ro
+    ports:
+      - "127.0.0.1:32703:7777"
+      - "127.0.0.1:32701:8096"
+      - "127.0.0.1:32702:32400"
+volumes:
+  pms-config:
+  android:
+  bridge-db:
+  bridge-data:
+  bridge-cache:
+  bridge-mod:
