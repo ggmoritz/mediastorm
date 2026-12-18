@@ -1,0 +1,7 @@
+/lab/
+/bin/
+node_modules/
+*.apk
+*.apkm
+*.xapk
+secrets.env
