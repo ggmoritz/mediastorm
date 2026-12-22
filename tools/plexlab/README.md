@@ -14,7 +14,7 @@ The rule: **every check passes on the real Plex Media Server first.** Only then 
 | `faults` | A proxy with one mistake at a time; a fault the flows pass is a gap in the lab |
 | `compare` | Same requests to two servers, reports differences in structure |
 | `record` | Proxy that writes down what an app really sends, without tokens |
-| `web/` | The official Plex Web app in a real browser, also signed in to the stand-in over `plex.direct` TLS |
+| `web/` | The official Plex Web app in a real browser, also signed in to the stand-in over `plex.direct` TLS, as one person or as several at once |
 | `plextv` | Offline stand-in for plex.tv: sign-in, server list, home users, certificates |
 | `tuner` | Simulated network tuner: four channels that show the present, two tuners, XMLTV guide |
 | `phone`, `tv` (Docker) | Android 14 phone and Google TV emulators with Play Store |
@@ -84,7 +84,22 @@ sh bridge/link.sh
 cd web && PLEXLAB_LINKED=1 PLEXLAB_TLS_PORT=32702 PLEXLAB_WEB=http://127.0.0.1:32702 PLEXLAB_APP=http://127.0.0.1:32500 npx playwright test plextv.spec.mjs
 ```
 
-The flows take a plex.tv token like the reference's owner token: `PLEXLAB_TOKEN` set to a user's `Access` from `/_lab/state` of the stand-in.
+The flows take a plex.tv token like the reference's owner token: `PLEXLAB_TOKEN` set to a user's `access` token of the server from `/_lab/state` of the stand-in.
+
+### Own accounts beside it
+
+`own.sh` turns on people's own accounts and links two of them, `labmum` and `labloner`, each with a profile of its own mediastorm account, on the ports 32420 and up. Then three signed-in Plex Webs play at once, each on the server of its account, and the servers must refuse each other's people:
+
+```
+sh bridge/own.sh                         # after link.sh
+cd web && PLEXLAB_LINKED=1 PLEXLAB_WEB=http://127.0.0.1:32702 PLEXLAB_APP=http://127.0.0.1:32500 npx playwright test own.spec.mjs
+```
+
+The stand-in has two Plex Homes (`labowner` with `labchild`, `labmum` with `labdad`), `labfriend`, who may use the owner's servers, and `labloner`. The owner may use mum's servers at plex.tv, which the bridge must refuse all the same.
+
+To run a second lab beside this one, set `COMPOSE_PROJECT_NAME`; the ports are the same, so only one of them can be up.
+
+State 2026-12-22: Plex Web passes against the main server and two servers of people's own accounts at once (`own.spec.mjs`, `plextv.spec.mjs`).
 
 State 2026-12-17: every flow passes for all four apps, also with the child's plex.tv token; the 14 Plex Web tests pass, and so does Plex Web signed in to the stand-in, as owner and as child.
 

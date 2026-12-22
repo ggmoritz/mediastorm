@@ -70,6 +70,8 @@ services:
       - "127.0.0.1:32703:7777"
       - "127.0.0.1:32701:8096"
       - "127.0.0.1:32702:32400"
+      # Servers of people's own accounts: the same numbers on both sides.
+      - "127.0.0.1:32420-32422:32420-32422"
 volumes:
   pms-config:
   android:

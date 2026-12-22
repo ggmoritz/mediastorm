@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,18 +26,26 @@ import (
 	"time"
 )
 
-// User is an account. The lab has an owner, a managed child and a friend.
+// User is an account. One Plex Home has an owner and a managed child, another
+// one two people; the friend and the loner have none. What the owner has is
+// shared with the friend, what "mum" has with the owner.
 type User struct {
 	ID         int64
 	UUID       string
 	Name       string
 	Token      string // account token
-	Access     string // token for the claimed server
-	Home       bool
-	Admin      bool
+	Home       int64  // the account that runs the user's Plex Home, 0 for none
 	Restricted bool
 	PlexPass   bool
 	Sections   []string // shared library keys; nil means all
+	SharedWith []int64  // accounts that may use this one's servers
+}
+
+func (u *User) admin() bool { return u.Home == u.ID }
+
+// sees tells whether an account may use the servers of another.
+func (u *User) sees(owner *User) bool {
+	return u == owner || u.Home != 0 && u.Home == owner.Home || slices.Contains(owner.SharedWith, u.ID)
 }
 
 type pin struct {
@@ -59,6 +68,9 @@ type device struct {
 	csrAt                                             time.Time
 	cert                                              []byte
 	streams                                           map[chan string]bool
+	// access holds the token each account has for this server; it is worth
+	// nothing at another one.
+	access map[int64]string
 	// listed: the server has sent servers.xml. Until then plex.tv refuses
 	// its token for the list of users (seen 2026-12-18).
 	listed bool
@@ -95,7 +107,21 @@ func random(n int) string {
 	return hex.EncodeToString(b)
 }
 
-// New starts an empty service with the three accounts.
+// accessOf returns an account's token for the server.
+func (d *device) accessOf(u *User) string {
+	if u == d.owner {
+		return d.token
+	}
+	if d.access == nil {
+		d.access = map[int64]string{}
+	}
+	if d.access[u.ID] == "" {
+		d.access[u.ID] = "access-" + random(8)
+	}
+	return d.access[u.ID]
+}
+
+// New starts a service with the lab's accounts and no server.
 func New() (*Server, error) {
 	ca, err := newAuthority()
 	if err != nil {
@@ -109,12 +135,15 @@ func New() (*Server, error) {
 
 func (s *Server) reset() {
 	s.users = []*User{
-		{ID: 1001, UUID: "aaaaaaaaaaaa1001", Name: "labowner", Home: true, Admin: true, PlexPass: true},
-		{ID: 1002, UUID: "aaaaaaaaaaaa1002", Name: "labchild", Home: true, Restricted: true, Sections: []string{"1"}},
+		{ID: 1001, UUID: "aaaaaaaaaaaa1001", Name: "labowner", Home: 1001, PlexPass: true, SharedWith: []int64{1003}},
+		{ID: 1002, UUID: "aaaaaaaaaaaa1002", Name: "labchild", Home: 1001, Restricted: true, Sections: []string{"1"}},
 		{ID: 1003, UUID: "aaaaaaaaaaaa1003", Name: "labfriend", Sections: []string{"1", "2"}},
+		{ID: 1004, UUID: "aaaaaaaaaaaa1004", Name: "labmum", Home: 1004, SharedWith: []int64{1001}},
+		{ID: 1005, UUID: "aaaaaaaaaaaa1005", Name: "labdad", Home: 1004},
+		{ID: 1006, UUID: "aaaaaaaaaaaa1006", Name: "labloner"},
 	}
 	for _, u := range s.users {
-		u.Token, u.Access = "acct-"+random(8), "access-"+random(8)
+		u.Token = "acct-" + random(8)
 	}
 	s.pins, s.claims, s.devices, s.unknown = map[int64]*pin{}, map[string]*User{}, map[string]*device{}, map[string]int{}
 	s.fail, s.next = nil, 5000
@@ -147,13 +176,18 @@ func (s *Server) user(t string) (*User, *device) {
 		return nil, nil
 	}
 	for _, u := range s.users {
-		if u.Token == t || u.Access == t {
+		if u.Token == t {
 			return u, nil
 		}
 	}
 	for _, d := range s.devices {
 		if d.token == t && d.owner != nil {
 			return d.owner, d
+		}
+		for _, u := range s.users {
+			if d.access[u.ID] == t {
+				return u, nil
+			}
 		}
 	}
 	return nil, nil
@@ -369,12 +403,12 @@ func writeAccount(w http.ResponseWriter, r *http.Request, code int, u *User, tok
 		status, plan, feats = "Active", "lifetime", []string{"pass", "livetv", "dvr", "hardware_transcoding", "home", "sync"}
 	}
 	if !strings.Contains(r.Header.Get("Accept"), "json") {
-		writeXML(w, fmt.Sprintf(`<user id="%d" uuid="%s" username="%s" title="%s" email="%s@example.com" home="%s" homeAdmin="%s" restricted="%s" authToken="%s" authenticationToken="%s"><subscription active="%s" status="%s" plan="%s"/></user>`, u.ID, u.UUID, u.Name, u.Name, u.Name, b01(u.Home), b01(u.Admin), b01(u.Restricted), tok, tok, b01(u.PlexPass), status, plan))
+		writeXML(w, fmt.Sprintf(`<user id="%d" uuid="%s" username="%s" title="%s" email="%s@example.com" home="%s" homeAdmin="%s" restricted="%s" authToken="%s" authenticationToken="%s"><subscription active="%s" status="%s" plan="%s"/></user>`, u.ID, u.UUID, u.Name, u.Name, u.Name, b01(u.Home != 0), b01(u.admin()), b01(u.Restricted), tok, tok, b01(u.PlexPass), status, plan))
 		return
 	}
 	writeJSON(w, code, map[string]any{
 		"id": u.ID, "uuid": u.UUID, "username": u.Name, "title": u.Name, "friendlyName": u.Name, "email": u.Name + "@example.com", "thumb": "", "locale": nil, "confirmed": true, "hasPassword": true, "protected": false,
-		"authToken": tok, "home": u.Home, "homeAdmin": u.Admin, "homeSize": 2, "maxHomeSize": 15, "guest": false, "restricted": u.Restricted, "country": "DE", "roles": []string{},
+		"authToken": tok, "home": u.Home != 0, "homeAdmin": u.admin(), "homeSize": 2, "maxHomeSize": 15, "guest": false, "restricted": u.Restricted, "country": "DE", "roles": []string{},
 		"subscription": map[string]any{"active": u.PlexPass, "status": status, "plan": plan, "features": feats},
 		"profile":      map[string]any{"autoSelectAudio": true, "defaultAudioLanguage": "de", "defaultSubtitleLanguage": "de", "autoSelectSubtitle": 0, "defaultSubtitleAccessibility": 0, "defaultSubtitleForced": 0},
 		"entitlements": []string{}, "services": []any{}, "subscriptions": []any{}, "pastSubscriptions": []any{}, "trials": []any{}, "experimentalFeatures": false,
@@ -518,7 +552,7 @@ func (s *Server) resources(w http.ResponseWriter, r *http.Request, u *User, _ *d
 	https := r.URL.Query().Get("includeHttps") == "1"
 	out := []any{}
 	for _, d := range s.sorted() {
-		if d.owner == nil {
+		if d.owner == nil || !u.sees(d.owner) {
 			continue
 		}
 		owned := d.owner == u
@@ -536,18 +570,14 @@ func (s *Server) resources(w http.ResponseWriter, r *http.Request, u *User, _ *d
 			}
 			add(p.Scheme, c)
 		}
-		access := u.Access
-		if owned {
-			access = d.token
-		}
 		var ownerID, source any
 		if !owned {
 			ownerID, source = d.owner.ID, d.owner.Name
 		}
 		out = append(out, map[string]any{
 			"name": d.name, "product": d.product, "productVersion": d.version, "platform": d.platform, "platformVersion": "", "device": "PC", "clientIdentifier": d.ident,
-			"createdAt": d.seen.UTC().Format(time.RFC3339), "lastSeenAt": d.seen.UTC().Format(time.RFC3339), "provides": "server", "ownerId": ownerID, "sourceTitle": source, "publicAddress": "203.0.113.1", "accessToken": access,
-			"owned": owned, "home": d.owner.Home && u.Home, "synced": false, "relay": false, "presence": len(d.streams) > 0, "httpsRequired": false, "publicAddressMatches": true, "dnsRebindingProtection": false, "natLoopbackSupported": false, "connections": conns,
+			"createdAt": d.seen.UTC().Format(time.RFC3339), "lastSeenAt": d.seen.UTC().Format(time.RFC3339), "provides": "server", "ownerId": ownerID, "sourceTitle": source, "publicAddress": "203.0.113.1", "accessToken": d.accessOf(u),
+			"owned": owned, "home": u.Home != 0 && d.owner.Home == u.Home, "synced": false, "relay": false, "presence": len(d.streams) > 0, "httpsRequired": false, "publicAddressMatches": true, "dnsRebindingProtection": false, "natLoopbackSupported": false, "connections": conns,
 		})
 	}
 	writeJSON(w, 200, out)
@@ -562,8 +592,11 @@ func (s *Server) accessTokens(w http.ResponseWriter, r *http.Request, _ *User, d
 	}
 	var b strings.Builder
 	for _, u := range s.users {
+		if !u.sees(d.owner) {
+			continue
+		}
 		all := u.Sections == nil
-		fmt.Fprintf(&b, `<access_token token="%s" owned="%s" home="%s" allLibraries="%s" allowSync="0"><invited id="%d" uuid="%s" username="%s" title="%s" email="%s@example.com" home="%s" restricted="%s"/>`, u.Access, b01(u == d.owner), b01(u.Home), b01(all), u.ID, u.UUID, u.Name, u.Name, u.Name, b01(u.Home), b01(u.Restricted))
+		fmt.Fprintf(&b, `<access_token token="%s" owned="%s" home="%s" allLibraries="%s" allowSync="0"><invited id="%d" uuid="%s" username="%s" title="%s" email="%s@example.com" home="%s" restricted="%s"/>`, d.accessOf(u), b01(u == d.owner), b01(u.Home != 0), b01(all), u.ID, u.UUID, u.Name, u.Name, u.Name, b01(u.Home != 0), b01(u.Restricted))
 		for _, k := range u.Sections {
 			fmt.Fprintf(&b, `<section key="%s"/>`, k)
 		}
@@ -580,10 +613,10 @@ func (s *Server) sharedServers(w http.ResponseWriter, r *http.Request, u *User, 
 	}
 	var b strings.Builder
 	for _, o := range s.users {
-		if o == u {
+		if o == u || !o.sees(u) {
 			continue
 		}
-		fmt.Fprintf(&b, `<SharedServer id="%d" username="%s" email="%s@example.com" userID="%d" accessToken="%s" name="%s" acceptedAt="1700000000" invitedAt="1700000000" allowSync="0" allLibraries="0" owned="1">`, o.ID+90000, o.Name, o.Name, o.ID, o.Access, esc(d.name))
+		fmt.Fprintf(&b, `<SharedServer id="%d" username="%s" email="%s@example.com" userID="%d" accessToken="%s" name="%s" acceptedAt="1700000000" invitedAt="1700000000" allowSync="0" allLibraries="0" owned="1">`, o.ID+90000, o.Name, o.Name, o.ID, d.accessOf(o), esc(d.name))
 		for _, k := range []string{"1", "2"} {
 			shared := false
 			for _, x := range o.Sections {
@@ -599,22 +632,24 @@ func (s *Server) sharedServers(w http.ResponseWriter, r *http.Request, u *User, 
 func (s *Server) serverUsers(w http.ResponseWriter, r *http.Request, me *User, _ *device) {
 	var b strings.Builder
 	for _, u := range s.users {
-		if u != me {
-			fmt.Fprintf(&b, `<User id="%d" uuid="%s" username="%s" title="%s" email="%s@example.com" home="%s" restricted="%s"><subscription active="%s"/></User>`, u.ID, u.UUID, u.Name, u.Name, u.Name, b01(u.Home), b01(u.Restricted), b01(u.PlexPass))
+		if u != me && u.sees(me) {
+			fmt.Fprintf(&b, `<User id="%d" uuid="%s" username="%s" title="%s" email="%s@example.com" home="%s" restricted="%s"><subscription active="%s"/></User>`, u.ID, u.UUID, u.Name, u.Name, u.Name, b01(u.Home != 0), b01(u.Restricted), b01(u.PlexPass))
 		}
 	}
 	writeXML(w, `<MediaContainer>`+b.String()+`</MediaContainer>`)
 }
 
-func (s *Server) homeUsers(w http.ResponseWriter, r *http.Request, _ *User, _ *device) {
+// homeUsers lists the caller's Plex Home; without one, the caller alone (a
+// guess, the real answer was not measured).
+func (s *Server) homeUsers(w http.ResponseWriter, r *http.Request, me *User, _ *device) {
 	users := []any{}
 	var b strings.Builder
 	for _, u := range s.users {
-		if !u.Home {
+		if u != me && (u.Home == 0 || u.Home != me.Home) {
 			continue
 		}
-		users = append(users, map[string]any{"id": u.ID, "uuid": u.UUID, "title": u.Name, "username": u.Name, "friendlyName": u.Name, "email": "", "thumb": "", "hasPassword": false, "restricted": u.Restricted, "admin": u.Admin, "guest": false, "protected": false, "restrictionProfile": nil})
-		fmt.Fprintf(&b, `<User id="%d" uuid="%s" title="%s" username="%s" admin="%s" restricted="%s" protected="0" guest="0"/>`, u.ID, u.UUID, u.Name, u.Name, b01(u.Admin), b01(u.Restricted))
+		users = append(users, map[string]any{"id": u.ID, "uuid": u.UUID, "title": u.Name, "username": u.Name, "friendlyName": u.Name, "email": "", "thumb": "", "hasPassword": false, "restricted": u.Restricted, "admin": u.admin(), "guest": false, "protected": false, "restrictionProfile": nil})
+		fmt.Fprintf(&b, `<User id="%d" uuid="%s" title="%s" username="%s" admin="%s" restricted="%s" protected="0" guest="0"/>`, u.ID, u.UUID, u.Name, u.Name, b01(u.admin()), b01(u.Restricted))
 	}
 	if strings.Contains(r.Header.Get("Accept"), "json") {
 		writeJSON(w, 200, map[string]any{"id": 1, "name": "lab", "guestUserID": nil, "guestUserUUID": "", "guestEnabled": false, "subscription": true, "users": users})
@@ -623,9 +658,9 @@ func (s *Server) homeUsers(w http.ResponseWriter, r *http.Request, _ *User, _ *d
 	writeXML(w, `<MediaContainer>`+b.String()+`</MediaContainer>`)
 }
 
-func (s *Server) switchUser(w http.ResponseWriter, r *http.Request, _ *User, _ *device) {
+func (s *Server) switchUser(w http.ResponseWriter, r *http.Request, me *User, _ *device) {
 	for _, u := range s.users {
-		if id := r.PathValue("id"); u.Home && (id == strconv.FormatInt(u.ID, 10) || id == u.UUID) {
+		if id := r.PathValue("id"); (u == me || u.Home != 0 && u.Home == me.Home) && (id == strconv.FormatInt(u.ID, 10) || id == u.UUID) {
 			writeAccount(w, r, http.StatusCreated, u, u.Token)
 			return
 		}
@@ -687,7 +722,7 @@ func (s *Server) connectivity(w http.ResponseWriter, r *http.Request, _ *User, d
 
 func (s *Server) find(name string) *User {
 	for _, u := range s.users {
-		if u.Name == name || name == "" && u.Admin {
+		if u.Name == name || name == "" && u.ID == 1001 {
 			return u
 		}
 	}
@@ -699,7 +734,13 @@ func (s *Server) labState(w http.ResponseWriter, _ *http.Request) {
 	defer s.mu.Unlock()
 	devs := []any{}
 	for _, d := range s.sorted() {
-		devs = append(devs, map[string]any{"machineIdentifier": d.ident, "name": d.name, "owner": d.owner.Name, "token": d.token, "connections": d.connections, "presence": len(d.streams) > 0, "certificate": d.cert != nil, "hash": d.hash})
+		access := map[string]string{}
+		for _, u := range s.users {
+			if u.sees(d.owner) {
+				access[u.Name] = d.accessOf(u)
+			}
+		}
+		devs = append(devs, map[string]any{"machineIdentifier": d.ident, "access": access, "name": d.name, "owner": d.owner.Name, "token": d.token, "connections": d.connections, "presence": len(d.streams) > 0, "certificate": d.cert != nil, "hash": d.hash})
 	}
 	writeJSON(w, 200, map[string]any{"users": s.users, "devices": devs, "unknown": s.unknown})
 }
@@ -718,13 +759,18 @@ func (s *Server) labAction(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	user := s.find(in.User)
+	if user == nil {
+		http.Error(w, "no such user", http.StatusNotFound)
+		return
+	}
 	switch r.PathValue("action") {
 	case "reset":
 		s.reset()
 	case "approve": // what a person does at plex.tv/link
 		for _, p := range s.pins {
 			if p.code == in.Code || in.Code == "" && p.token == "" {
-				p.token = s.find(in.User).Token
+				p.token = user.Token
 				return
 			}
 		}
@@ -737,7 +783,7 @@ func (s *Server) labAction(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "the server has no event stream open", http.StatusConflict)
 		}
 	case "register": // lists a server that cannot register itself here
-		s.devices[in.Machine] = &device{id: s.id(), ident: in.Machine, name: in.Name, product: "Plex Media Server", version: in.Version, platform: "Linux", provides: "server", owner: s.find(in.User), token: "server-" + random(8), hash: labHash(in.Machine), https: in.HTTPS, connections: []string{in.URI}, seen: time.Now(), streams: map[chan string]bool{make(chan string, 1): true}}
+		s.devices[in.Machine] = &device{id: s.id(), ident: in.Machine, name: in.Name, product: "Plex Media Server", version: in.Version, platform: "Linux", provides: "server", owner: user, token: "server-" + random(8), hash: labHash(in.Machine), https: in.HTTPS, connections: []string{in.URI}, seen: time.Now(), streams: map[chan string]bool{make(chan string, 1): true}}
 	default:
 		http.NotFound(w, r)
 	}
