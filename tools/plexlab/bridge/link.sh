@@ -9,10 +9,11 @@
 # "plexlab plextv".
 # Usage (Git Bash, in plexlab/): sh bridge/link.sh
 set -e
+lab=${COMPOSE_PROJECT_NAME:-plexlab}
 api=http://127.0.0.1:32703
 fake=${PLEXLAB_PLEXTV:-http://127.0.0.1:32700}
 token=lab-$(date +%s)-$$
-db() { docker exec plexlab-bridge-db-1 psql -qAt -U mediastorm -c "$1"; }
+db() { docker exec $lab-bridge-db-1 psql -qAt -U mediastorm -c "$1"; }
 db "insert into sessions(token,account_id,is_master,expires_at,user_agent) values ('$token','master',true,now()+interval '10 minutes','plexlab')"
 trap 'db "delete from sessions where token='"'"'$token'"'"'" >/dev/null' EXIT
 call() { curl -sf -X "$1" -H "Cookie: ${COOKIE:-strmr_admin_session}=$token" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' ${3:+-d "$3"} "$api$2"; }
