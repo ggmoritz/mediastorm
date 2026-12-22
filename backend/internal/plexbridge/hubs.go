@@ -225,7 +225,7 @@ func (s *Server) homeHubs(r *http.Request, all []section, promoted bool) []hub {
 // row has what the list behind it has.
 func (s *Server) query(r *http.Request, sec section, query string) []dto.BaseItemDto {
 	q, _ := url.ParseQuery(query)
-	items, _ := s.listed(r, sec, q)
+	items, _ := s.listed(r, sec, q, "")
 	return items
 }
 

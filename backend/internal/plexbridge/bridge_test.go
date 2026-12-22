@@ -577,13 +577,21 @@ func TestFilters(t *testing.T) {
 	for query, want := range map[string]string{
 		"": "123", "genre=" + drama: "12", "genre!=" + drama: "3", "year=2010": "2", "year>>=1999": "2", "year<=1999": "1", "title=alph": "1",
 		"title==alph": "", "title==alpha": "1", "unwatched=1": "13", "genre=" + drama + "&year=2010": "2", "sort=year": "123", "nonsense=1": "123",
+		"push=1&year=1999&or=1&year=2010&pop=1":                                     "12",
+		"push=1&year=1999&or=1&title=gam&pop=1&genre=" + drama:                      "1",
+		"genre!=" + drama + "&push=1&year=1999&or=1&title=gam&pop=1":                "3",
+		"push=1&push=1&year=2010&genre=" + drama + "&pop=1&or=1&title==gamma&pop=1": "23",
+		"type=1&year%3E%3E=2000&or=1&title=alph&sort=year":                          "12",
+		"push=1&nonsense=1&or=1&year=2010&pop=1":                                    "2",
+		"push=1&year=1999&or=1&year=2010":                                           "12",
+		"push=1&pop=1":                                                              "123",
 	} {
 		q, err := url.ParseQuery(query)
 		if err != nil {
 			t.Fatal(err)
 		}
 		got := ""
-		for _, it := range s.filter(items, q) {
+		for _, it := range s.filter(items, q, query) {
 			got += it.ID
 		}
 		if got != want {
