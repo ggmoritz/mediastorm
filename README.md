@@ -67,7 +67,24 @@ A typical install needs a free [TMDB API key](https://www.themoviedb.org/setting
 - **Native apps:** iOS and tvOS via [TestFlight](https://testflight.apple.com/join/6uMySrhk) (one invite covers both). Android [phone/tablet APK](https://github.com/godver3/mediastorm/releases/download/android-native-latest/mediastorm-android.apk) (Downloader code [`8853271`](https://aftv.news/8853271)) and [Android TV APK](https://github.com/godver3/mediastorm/releases/download/androidtv-native-latest/mediastorm-androidtv.apk) (Downloader code [`6740631`](https://aftv.news/6740631)). Android apps update themselves.
 - **Browser:** `/watch` (web app), `/account` (account management), `/admin` (server setup).
 - **Jellyfin apps:** enable **Admin → Integrations → Jellyfin Bridge** and add `http://<host>:8096` as a server. See the [Jellyfin Bridge guide](guides/jellyfin-bridge.md).
+- **Plex apps:** enable **Admin → Integrations → Plex Bridge** (port `32400`) and link it with your Plex account there. The server then shows up in Plex apps signed in to that account.
 - **Remote access:** create a connection invite in the admin panel and enter its short code on the app's login screen. Traffic is end-to-end encrypted and may go through a relay; expect lower throughput than on the LAN.
+
+| Device | mediastorm | Jellyfin Bridge | Plex Bridge |
+| --- | --- | --- | --- |
+| iPhone, iPad, Apple TV | App (TestFlight) | Swiftfin, Infuse | Plex |
+| Android phone, tablet | App (APK) | **Jellyfin**¹, **Plezy** | **Plex** |
+| Android TV, Fire TV (Fire OS) | App (APK) | **Jellyfin**, **Plezy** | Plex |
+| Fire TV (Vega OS) | – | Moonfin | Plex (limited) |
+| Samsung TV | – | **Jellyfin** (2021 and newer) | Plex |
+| LG TV, Xbox | – | Jellyfin¹ | Plex |
+| Roku | – | Jellyfin | Plex |
+| PlayStation, Vizio, Hisense VIDAA | – | – | Plex |
+| Windows, macOS, Linux | Browser (`/watch`) | **Jellyfin Desktop**¹, **Plezy** | **Plex Web** |
+| Chromecast, DLNA TVs | Cast from the mobile app | – | – |
+
+**Bold** apps have been tested with the bridge; the others should work but are untested.\
+¹ Needs the Jellyfin web client: turn on **Download and Update Automatically** in the Jellyfin Bridge settings.
 
 More guides: [Account-scoped Live TV](guides/live-tv-accounts.md), [Regional discovery rows](guides/regional-discovery.md), [NZB download budget](backend/internal/nzbfetch/README.md).
 
