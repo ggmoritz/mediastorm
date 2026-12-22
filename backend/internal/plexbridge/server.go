@@ -97,6 +97,9 @@ type Server struct {
 	handler   http.Handler
 
 	mu      sync.Mutex
+	booking sync.Map      // profile -> *sync.Mutex, held while it plans a recording
+	quit    chan struct{} // closed when the server stops
+	quits   sync.Once
 	httpSrv *http.Server
 }
 
@@ -109,12 +112,9 @@ func New(deps Deps, cfg config.PlexBridgeSettings, machineID string) *Server {
 		return filepath.Join(deps.CacheDir, "plex_bridge", name)
 	}
 	s := &Server{deps: deps, cfg: cfg, machineID: machineID, ids: newIDTable(file("ids.json")), store: newStore(file("choices.json")),
-		plays: newPlays(), queues: newQueues(), events: newEvents(), lives: newLives(), started: time.Now()}
+		plays: newPlays(), queues: newQueues(), events: newEvents(), lives: newLives(), started: time.Now(), quit: make(chan struct{})}
 	s.lives.ended = func(l *live) { s.grabActivity(l, "ended") }
-	dir := ""
-	if deps.CacheDir != "" {
-		dir = filepath.Join(deps.CacheDir, "plex_bridge")
-	}
+	dir := file("")
 	s.link, s.logoKey = newLink(s, deps.PlexTV, dir), logoKey(dir)
 	r := mux.NewRouter()
 	r.UseEncodedPath()
@@ -187,6 +187,7 @@ func (s *Server) port() int {
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.quits.Do(func() { close(s.quit) }) // apps' notification sockets end with it
 	s.link.stop()
 	var err error
 	if s.httpSrv != nil {
@@ -280,7 +281,7 @@ type callerKey struct{}
 // live recordings begin with the source's DVR window, as far as it reaches.
 func who(r *http.Request) jellyfinbridge.Caller {
 	c, _ := r.Context().Value(callerKey{}).(jellyfinbridge.Caller)
-	c.OneItemPerEpisode, c.LiveBacklog = true, true
+	c.OneItemPerEpisode, c.LiveBacklog, c.TimersOwnRule = true, true, true
 	return c
 }
 
@@ -466,11 +467,10 @@ func (s *Server) coreRequest(r *http.Request, method, path string, q url.Values,
 		raw, _ := json.Marshal(body)
 		reader = bytes.NewReader(raw)
 	}
-	target := path
 	if len(q) > 0 {
-		target += "?" + q.Encode()
+		path += "?" + q.Encode()
 	}
-	req := httptest.NewRequest(method, target, reader).WithContext(r.Context())
+	req := httptest.NewRequest(method, path, reader).WithContext(r.Context())
 	req.RemoteAddr = r.RemoteAddr
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -491,7 +491,7 @@ func (s *Server) pass(w http.ResponseWriter, r *http.Request, path string, q url
 // failWith turns a core error into an answer.
 func failWith(w http.ResponseWriter, err error) {
 	var ce coreError
-	if errors.As(err, &ce) && (ce == http.StatusNotFound || ce == http.StatusForbidden || ce == http.StatusBadRequest) {
+	if errors.As(err, &ce) && (ce == http.StatusNotFound || ce == http.StatusForbidden || ce == http.StatusBadRequest || ce == http.StatusConflict) {
 		fail(w, int(ce))
 		return
 	}

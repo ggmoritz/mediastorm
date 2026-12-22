@@ -22,6 +22,15 @@ func (s *Server) claimed() bool { return s.link != nil && s.link.linked() }
 // does is listed, and never a Plex Pass the account does not have.
 const features = "adaptive_bitrate,collections,home,livetv,server-manager,type-first"
 
+// hasPass reports whether the linked account has a Plex Pass.
+func (s *Server) hasPass() bool {
+	if s.link == nil {
+		return false
+	}
+	_, pass, linked := s.link.owner()
+	return linked && pass
+}
+
 // about writes the attributes shared by / and /media/providers.
 func (s *Server) about(c *node) *node {
 	signedIn, owner, pass, linked := "none", "", false, false
@@ -31,13 +40,17 @@ func (s *Server) about(c *node) *node {
 	if linked {
 		signedIn = "ok"
 	}
+	abilities := features
+	if s.hasPass() {
+		abilities += ",dvr" // recording belongs to the pass
+	}
 	tls := s.link != nil && s.link.cert.Load() != nil
 	return c.set("allowCameraUpload", false).set("allowChannelAccess", true).set("allowSharing", true).set("allowSync", false).set("allowTuners", true).
 		set("apiVersion", "1.2.5").set("backgroundProcessing", true).set("certificate", tls).set("companionProxy", true).set("countryCode", "usa").
 		set("diagnostics", "logs").set("eventStream", true).set("friendlyName", s.name()).set("hubSearch", true).set("itemClusters", true).
 		set("livetv", 7).set("machineIdentifier", s.machineID).set("mediaProviders", true).set("multiuser", true).set("musicAnalysis", 0).
 		set("myPlex", linked).set("myPlexMappingState", "unknown").set("myPlexSigninState", signedIn).set("myPlexSubscription", pass).set("myPlexUsername", owner).
-		set("offlineTranscode", 0).set("ownerFeatures", features).set("platform", "Linux").set("platformVersion", "6.1").set("pluginHost", false).
+		set("offlineTranscode", 0).set("ownerFeatures", abilities).set("platform", "Linux").set("platformVersion", "6.1").set("pluginHost", false).
 		set("pushNotifications", false).set("readOnlyLibraries", true).set("streamingBrainABRVersion", 3).set("streamingBrainVersion", 2).set("sync", false).
 		set("transcoderActiveVideoSessions", 0).set("transcoderAudio", true).set("transcoderLyrics", false).set("transcoderSubtitles", true).set("transcoderVideo", true).
 		set("transcoderVideoBitrates", "64,96,208,320,720,1500,2000,3000,4000,8000,10000,12000,20000").
@@ -199,13 +212,18 @@ func (s *Server) routes(r *mux.Router) {
 	a("/livetv/dvrs/{dvr}/reloadGuide", func(w http.ResponseWriter, _ *http.Request) { done(w) }, post)
 	a("/livetv/dvrs/{dvr}/channels/{channel}/tune", s.handleTune, post)
 	a("/activities", s.handleActivities, get...)
-	a("/media/subscriptions/{id:[0-9]+}", s.handleSubscription, get...)
+	a("/media/subscriptions", s.handleRules, http.MethodGet, http.MethodHead, post) // recordings.go
+	a("/media/subscriptions/template", s.handleTemplate, get...)
+	a("/media/subscriptions/scheduled", s.handleScheduled, get...)
+	a("/media/subscriptions/process", s.handleProcess, post)
+	a("/media/subscriptions/{id:[0-9]+}", s.handleRule, http.MethodGet, http.MethodHead, put, del)
+	a("/media/providers/2/media/subscriptions/mapping/{keys:[0-9,]+}", s.handleMapping, get...) // the guide's number
 	a("/livetv/sessions", s.handleLives, get...)
 	a("/livetv/sessions/{id}", s.handleLives, get...)
-	a("/media/grabbers/operations", s.handleOperations, get...)
-	a("/media/grabbers/operations/{id}", s.handleOperations, http.MethodGet, http.MethodHead, del)
+	a("/media/grabbers/operations", s.handleGrabs, get...)
+	a("/media/grabbers/operations/{id}", s.handleGrab, http.MethodGet, http.MethodHead, del)
 	a("/media/grabbers/devices", s.handleTuners, get...)
-	for _, p := range []string{"/media/grabbers", "/media/subscriptions", "/media/subscriptions/scheduled", "/" + epgID + "/sections"} {
+	for _, p := range []string{"/media/grabbers", "/" + epgID + "/sections"} {
 		a(p, empty, get...)
 	}
 	a("/"+epgID+"/lineups/dvr/channels", s.handleLineup, get...)

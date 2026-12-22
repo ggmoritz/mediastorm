@@ -20,8 +20,9 @@ import (
 // what they show. Everyone hears of the own profile's changes only.
 
 type events struct {
-	mu   sync.Mutex
-	subs map[*listener]bool
+	mu      sync.Mutex
+	subs    map[*listener]bool
+	watches map[string]*watched // by profile (recordings_watch.go)
 }
 
 type listener struct {
@@ -132,6 +133,7 @@ func (s *Server) handleSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	l, leave := s.events.listen(who(r).Profile.ID)
 	defer leave()
+	defer s.watchRecordings(r)()
 	pongs, gone := make(chan []byte, 4), make(chan struct{})
 	go func() { // reads pings and the end; apps send nothing else
 		defer close(gone)
@@ -154,6 +156,8 @@ func (s *Server) handleSocket(w http.ResponseWriter, r *http.Request) {
 		var frame []byte
 		select {
 		case <-gone:
+			return
+		case <-s.quit:
 			return
 		case body := <-pongs:
 			frame = frameOf(10, body)
@@ -234,6 +238,7 @@ func (s *Server) handleEventStream(w http.ResponseWriter, r *http.Request) {
 	}
 	l, leave := s.events.listen(who(r).Profile.ID)
 	defer leave()
+	defer s.watchRecordings(r)()
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
@@ -242,6 +247,8 @@ func (s *Server) handleEventStream(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case <-r.Context().Done():
+			return
+		case <-s.quit:
 			return
 		case <-ping.C:
 			if _, ok := s.authenticate(r); !ok {

@@ -93,11 +93,18 @@ func (s *Server) liveProvider() *node {
 	content := feature("content", "/sections").add(el("Directory").set("id", epgID).set("hubKey", base+"/hubs/discover").set("title", "Live TV & DVR").add(
 		pivot("dvr.whatson", base+"/hubs/discover", "hub", "What's On", "content.dvr.discover", "star"),
 		pivot("dvr.guide", "view://dvr/guide", "view", "Guide", "content.dvr.guide", "guide")))
+	// The official apps offer to record where this feature is. A real server
+	// records for owners with a Plex Pass only, so without one it is not named;
+	// apps that just ask are served all the same.
+	var record *node
+	if s.hasPass() {
+		record = el("Feature").set("key", "/media/subscriptions").set("type", "subscribe").set("flavor", "record")
+	}
 	return el("MediaProvider").set("id", 2).set("parentID", 1).set("identifier", epgID).set("providerIdentifier", "tv.plex.providers.epg.xmltv").
 		set("title", "Live TV & DVR").set("types", "video").set("protocols", "livetv").set("epgSource", "XMLTV").set("friendlyName", s.name()).add(
 		content, feature("metadata", "/metadata"), el("Feature").set("key", "/photo/:/transcode").set("type", "imagetranscoder"),
 		feature("promoted", "/hubs/discover?promoted=1&includeTypeFirst=1"), feature("grid", "/grid"),
-		el("Feature").set("scrobbleKey", "/:/scrobble").set("unscrobbleKey", "/:/unscrobble").set("key", "/:/timeline").set("type", "timeline"))
+		el("Feature").set("scrobbleKey", "/:/scrobble").set("unscrobbleKey", "/:/unscrobble").set("key", "/:/timeline").set("type", "timeline"), record)
 }
 
 func (s *Server) handleLineup(w http.ResponseWriter, r *http.Request) {
@@ -255,6 +262,7 @@ func (s *Server) programmeNode(r *http.Request, it dto.BaseItemDto) *node {
 			set("onAir", airing).set("origin", "livetv").set("protocol", "livetv"))
 	}
 	s.tags(n, dto.BaseItemDto{Genres: it.Genres}, false)
+	s.marks(n, it)
 	return n
 }
 
