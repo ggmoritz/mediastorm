@@ -197,16 +197,17 @@ func (s *Server) handleAll(w http.ResponseWriter, r *http.Request) {
 		reply(w, r, s.pageInfo(w, r, s.sectionHead(sec, "All"), 0, 0))
 		return
 	}
-	q := r.URL.Query()
+	q, asWritten := r.URL.Query(), r.URL.RawQuery
 	switch pathVar(r, "list") {
 	case "unwatched":
 		q.Set("unwatched", "1")
+		asWritten = "push=1&" + asWritten + "&pop=1&unwatched=1"
 	case "newest":
 		q.Set("sort", "originallyAvailableAt:desc")
 	case "recentlyAdded":
 		q.Set("sort", "addedAt:desc")
 	}
-	items, err := s.listed(r, sec, q)
+	items, err := s.listed(r, sec, q, asWritten)
 	if err != nil {
 		failWith(w, err)
 		return
@@ -223,8 +224,9 @@ func (s *Server) handleAll(w http.ResponseWriter, r *http.Request) {
 	s.page(w, r, c, items, func(it dto.BaseItemDto) view { return view{section: sec} })
 }
 
-// listed is a section's list with a query's filters and order.
-func (s *Server) listed(r *http.Request, sec section, q url.Values) ([]dto.BaseItemDto, error) {
+// listed is a section's list with a query's filters and order; asWritten is
+// the query's text, for filters in groups ("": it has none).
+func (s *Server) listed(r *http.Request, sec section, q url.Values, asWritten string) ([]dto.BaseItemDto, error) {
 	kind := q.Get("type")
 	items, err := s.sectionItems(r, sec, kind)
 	if err != nil {
@@ -233,7 +235,7 @@ func (s *Server) listed(r *http.Request, sec section, q url.Values) ([]dto.BaseI
 	if sec.kind == "show" && (kind == "" || kind == "2") && asksForViews(q) {
 		items = s.withEpisodeViews(r, sec, items)
 	}
-	items = s.filter(items, q)
+	items = s.filter(items, q, asWritten)
 	arrange(items, cmp.Or(q.Get("sort"), "titleSort"))
 	return items, nil
 }

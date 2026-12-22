@@ -116,19 +116,86 @@ func (c condition) matches(it dto.BaseItemDto) bool {
 	return hit != strings.HasPrefix(c.op, "!")
 }
 
-func (s *Server) filter(items []dto.BaseItemDto, q url.Values) []dto.BaseItemDto {
-	conds := s.conditions(q)
-	if len(conds) == 0 {
+// test decides about one title; nil stands for no condition at all.
+type test func(dto.BaseItemDto) bool
+
+func allOf(tests []test) test {
+	if len(tests) == 0 {
+		return nil
+	}
+	return func(it dto.BaseItemDto) bool {
+		return !slices.ContainsFunc(tests, func(t test) bool { return !t(it) })
+	}
+}
+
+func anyOf(tests []test) test {
+	if len(tests) == 0 {
+		return nil
+	}
+	return func(it dto.BaseItemDto) bool { return slices.ContainsFunc(tests, func(t test) bool { return t(it) }) }
+}
+
+// together is the test that all filters of a query make.
+func (s *Server) together(q url.Values) test {
+	var all []test
+	for _, c := range s.conditions(q) {
+		all = append(all, c.matches)
+	}
+	return allOf(all)
+}
+
+// expression reads filters that are grouped, which is what the feature
+// "queryParser" promises: push=1 and pop=1 are parentheses and or=1 stands
+// between alternatives, as in push=1&year=1999&or=1&year=2010&pop=1&genre=5.
+// Their order counts, so it takes the parts of the query as they were
+// written, and returns those after the group.
+func (s *Server) expression(parts []string) (test, []string) {
+	var ways, way []test
+	next := func() { // ends an alternative
+		if t := allOf(way); t != nil {
+			ways = append(ways, t)
+		}
+		way = nil
+	}
+	for len(parts) > 0 {
+		name, value, _ := strings.Cut(parts[0], "=")
+		parts = parts[1:]
+		name, err1 := url.QueryUnescape(name)
+		value, err2 := url.QueryUnescape(value)
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		var t test
+		switch name {
+		case "push":
+			t, parts = s.expression(parts)
+		case "pop":
+			next()
+			return anyOf(ways), parts
+		case "or":
+			next()
+		default:
+			t = s.together(url.Values{name: {value}})
+		}
+		if t != nil {
+			way = append(way, t)
+		}
+	}
+	next()
+	return anyOf(ways), nil
+}
+
+// filter applies the filters of a query; asWritten is its text ("": it has no
+// groups).
+func (s *Server) filter(items []dto.BaseItemDto, q url.Values, asWritten string) []dto.BaseItemDto {
+	fits := s.together(q)
+	if asWritten != "" && (q.Has("push") || q.Has("or")) {
+		fits, _ = s.expression(strings.Split(asWritten, "&"))
+	}
+	if fits == nil {
 		return items
 	}
-	return slices.DeleteFunc(slices.Clone(items), func(it dto.BaseItemDto) bool {
-		for _, c := range conds {
-			if !c.matches(it) {
-				return true
-			}
-		}
-		return false
-	})
+	return slices.DeleteFunc(slices.Clone(items), func(it dto.BaseItemDto) bool { return !fits(it) })
 }
 
 // categories are tiles of a library's genres with a picture from each.
@@ -244,7 +311,7 @@ func (s *Server) handleValues(w http.ResponseWriter, r *http.Request) {
 	}
 	counts := map[string]int{}
 	var names []string
-	for _, it := range s.filter(items, r.URL.Query()) {
+	for _, it := range s.filter(items, r.URL.Query(), r.URL.RawQuery) {
 		for _, v := range f.values(it) {
 			if counts[v]++; counts[v] == 1 {
 				names = append(names, v)
