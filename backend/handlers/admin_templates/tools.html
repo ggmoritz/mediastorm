@@ -733,7 +733,7 @@
                 <div class="jf-toggle-field">
                     <div class="jf-toggle-copy">
                         <label class="form-label" for="plexBridgeEnabled">Enable Plex Bridge</label>
-                        <p class="form-hint">Runs the bridge listener. Turning it off stops it at once and closes the port.</p>
+                        <p class="form-hint">Runs the bridge listener. Turning it off stops it at once, with the servers of people's own accounts, and closes the ports.</p>
                     </div>
                     <label class="toggle" aria-label="Enable Plex Bridge">
                         <input id="plexBridgeEnabled" type="checkbox" onchange="savePlexBridge()">
@@ -778,12 +778,33 @@
                 <div class="form-group jf-publish">
                     <label class="form-label" for="plexBridgePublish">Published Addresses</label>
                     <input class="form-input" id="plexBridgePublish" type="text" autocomplete="off" placeholder="this host's LAN addresses">
-                    <p class="form-hint">Where apps reach the bridge, such as http://192.168.1.5:32400, separated by commas. In a Docker bridge network, give the host's address and the published port. plex.tv adds secure plex.direct addresses itself.</p>
+                    <p class="form-hint">Where apps reach the bridge, such as http://192.168.1.5:32400, separated by commas. In a Docker bridge network, give the host's address and the published port. plex.tv adds secure plex.direct addresses itself. Own accounts below use the same hosts, each with its own port.</p>
                 </div>
             </div>
             <div class="jf-group">
+                <h3 class="jf-group-title">People's Own Accounts</h3>
+                <p class="jf-group-description">Lets everyone link a Plex account of their own with one of their profiles, on the Profile page of the web client. Each link is a Plex server of its own that serves only that profile, beside the account linked above; that one is not needed for it.</p>
+                <div class="jf-toggle-field">
+                    <div class="jf-toggle-copy">
+                        <label class="form-label" for="plexBridgeOwn">Allow Own Plex Accounts</label>
+                        <p class="form-hint">Turning it off stops these servers but keeps the links for when it is turned on again.</p>
+                    </div>
+                    <label class="toggle" aria-label="Allow Own Plex Accounts">
+                        <input id="plexBridgeOwn" type="checkbox" onchange="savePlexBridge()">
+                        <span class="toggle-slider"></span>
+                    </label>
+                </div>
+                <div class="form-group jf-own-ports">
+                    <label class="form-label" for="plexBridgeOwnPorts">Ports</label>
+                    <input class="form-input" id="plexBridgeOwnPorts" type="text" autocomplete="off" placeholder="32420-32429">
+                    <p class="form-hint">Each linked account keeps one of these, so their number is the limit. Separate ranges and single ports with commas. In a Docker bridge network, publish them under the same numbers (<code id="plexBridgeOwnDocker"></code>). For access from outside, forward them in the router, again under the same numbers.</p>
+                </div>
+                <p id="plexBridgeOwnError" class="form-hint jf-error" role="alert"></p>
+                <div id="plexBridgeOwnList" class="jf-own-list"></div>
+            </div>
+            <div class="jf-group">
                 <h3 class="jf-group-title">Access Without Sign-in</h3>
-                <p class="jf-group-description">Both fields are needed. Until they are filled in, only people of the linked Plex account get in.</p>
+                <p class="jf-group-description">Both fields are needed. Until they are filled in, only people with a linked Plex account get in. This does not apply to the servers of own accounts.</p>
                 <div class="jf-grid">
                     <div class="form-group jf-warning">
                         <label class="form-label" for="plexBridgeNetworks">Networks<span class="jf-warning-badge">Security</span></label>
@@ -794,6 +815,7 @@
                         <label class="form-label" for="plexBridgeProfile">Profile</label>
                         <select class="form-input" id="plexBridgeProfile"></select>
                         <p class="form-hint">Whose libraries, progress and Live TV those devices see.</p>
+                        <p id="plexBridgeProfileRefused" class="form-hint jf-error"></p>
                     </div>
                 </div>
             </div>
@@ -2567,6 +2589,12 @@
     #plexBridgeSection #plexBridgeUsers:not(:empty) { margin-bottom: 1rem; }
     #plexBridgeSection .jf-publish { margin: 0; }
     #plexBridgeSection .jf-error { color: var(--danger); }
+    #plexBridgeSection .jf-own-ports { margin-top: 1rem; }
+    #plexBridgeSection .jf-own-list:not(:empty) { margin-top: 1rem; border-top: 1px solid var(--border); }
+    #plexBridgeSection .jf-own { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0.75rem 0; border-bottom: 1px solid var(--border); }
+    #plexBridgeSection .jf-own:last-child { border-bottom: 0; padding-bottom: 0; }
+    #plexBridgeSection .jf-own > div { min-width: 0; overflow-wrap: anywhere; }
+    #plexBridgeSection .jf-own .btn { flex: none; }
     #jellyfinBridgeSection .jf-webclient { margin: 0 0 1rem; font-size: 0.8rem; color: var(--text-secondary); }
     #jellyfinBridgeSection .jf-webclient-state { margin: 0 0 0.6rem; padding: 0.5rem 0.75rem; border-radius: 8px; border: 1px solid var(--border); font-weight: 500; }
     #jellyfinBridgeSection .jf-webclient-state.found { color: var(--success); border-color: rgba(34, 197, 94, 0.35); }
@@ -3698,8 +3726,15 @@
         const select = document.getElementById('plexBridgeProfile');
         select.replaceChildren(new Option('None', ''), ...userProfiles.map(p => new Option(p.name || p.id, p.id)));
         select.value = s.localProfileId || '';
+        document.getElementById('plexBridgeProfileRefused').textContent = plexRefused(st, s.localProfileId);
         document.getElementById('plexBridgePublish').value = (s.publishUrls || []).join(', ');
+        document.getElementById('plexBridgeOwn').checked = !!s.ownAccounts;
+        document.getElementById('plexBridgeOwnPorts').value = s.ownAccountPorts || '';
+        document.getElementById('plexBridgeOwnDocker').textContent = (s.ownAccountPorts || '32420-32429').split(',')
+            .map(p => p.replace(/\s/g, '')).filter(Boolean).map(p => p + ':' + p).join(', ');
         renderPlexAccount(st);
+        renderPlexOwn(st);
+        pollPlexBridge();
 
         const badge = document.getElementById('plexBridgeStatusBadge');
         const text = document.getElementById('plexBridgeStatusText');
@@ -3720,8 +3755,46 @@
         }
     }
 
-    // The link to plex.tv: state, people and their profiles.
+    // Why a profile that is set is refused all the same.
+    function plexRefused(st, profileId) {
+        return profileId && (st.refused || []).includes(profileId)
+            ? 'This profile is refused: it was deleted, or its account has expired or was deleted.' : '';
+    }
+
+    // While something is under way at plex.tv only its state is refreshed, so
+    // what is being typed on the page stays.
     let plexBridgePoll = null;
+
+    function pollPlexBridge() {
+        clearTimeout(plexBridgePoll);
+        const st = plexBridgeState.status || {}, a = st.plexTv || {};
+        if (st.running && !a.linked && a.linkUrl || (st.own || []).some(o => o.state === 'waiting' || o.state === 'linked' && o.running && !(o.listed && o.present))) {
+            plexBridgePoll = setTimeout(refreshPlexBridge, 3000);
+        }
+    }
+
+    async function refreshPlexBridge() {
+        try {
+            const response = await fetch(basePath + '/api/plex-bridge');
+            if (!response.ok) throw new Error(await response.text());
+            showPlexStatus((await response.json()).status);
+        } catch (err) {
+            console.error('Failed to refresh the Plex bridge:', err);
+            pollPlexBridge();
+        }
+    }
+
+    function showPlexStatus(st) {
+        plexBridgeState.status = st || {};
+        // The people's profiles may be chosen but not saved yet.
+        const chosen = plexBridgeProfiles();
+        renderPlexAccount(plexBridgeState.status);
+        document.querySelectorAll('#plexBridgeUsers select').forEach(s => { s.value = chosen[s.dataset.plexUser] || ''; });
+        renderPlexOwn(plexBridgeState.status);
+        pollPlexBridge();
+    }
+
+    // The link to plex.tv: state, people and their profiles.
 
     function renderPlexAccount(st) {
         const a = st.plexTv || {};
@@ -3777,10 +3850,83 @@
             select.replaceChildren(new Option('No access', ''), ...userProfiles.map(p => new Option(p.name || p.id, p.id)));
             select.value = mapped[u.id] || '';
             group.append(label, select);
+            const refused = plexRefused(st, mapped[u.id]);
+            if (refused) {
+                const hint = document.createElement('p');
+                hint.className = 'form-hint jf-error';
+                hint.textContent = refused;
+                group.append(hint);
+            }
             return group;
         }));
-        clearTimeout(plexBridgePoll);
-        if (on && !a.linked && a.linkUrl) plexBridgePoll = setTimeout(loadPlexBridge, 3000);
+    }
+
+    // The servers of people's own accounts.
+
+    function plexOwnText(o) {
+        const parts = [];
+        if (o.state === 'parting') {
+            parts.push('Unlinked. plex.tv could not be told yet; trying again.');
+        } else if (o.state === 'waiting') {
+            parts.push('Waiting for the approval at plex.tv.');
+        } else {
+            parts.push('Plex account ' + (o.owner || 'unknown') + '.');
+            if (!o.running) {
+                parts.push(o.error ? 'Not running.' : 'Stopped.');
+            } else {
+                parts.push(o.listed ? 'plex.tv lists the server' + (o.published && o.published.length ? ' at ' + o.published.join(', ') : '') + '.' : 'plex.tv does not list the server yet.');
+                parts.push(o.present ? 'Online at plex.tv.' : 'Not connected to plex.tv right now.');
+                if (!o.certificate) parts.push('No certificate for secure connections yet.');
+            }
+        }
+        return parts.join(' ');
+    }
+
+    function renderPlexOwn(st) {
+        document.getElementById('plexBridgeOwnError').textContent = st.ownError ? 'No own account works: ' + st.ownError : '';
+        document.getElementById('plexBridgeOwnList').replaceChildren(...(st.own || []).map(o => {
+            const row = document.createElement('div');
+            row.className = 'jf-own';
+            const about = document.createElement('div');
+            const title = document.createElement('div');
+            title.className = 'form-label';
+            title.textContent = (o.profile || 'Deleted profile') + (o.account ? ' of ' + o.account : '') + (o.port ? ' (port ' + o.port + ')' : '');
+            const text = document.createElement('p');
+            text.className = 'form-hint';
+            text.textContent = plexOwnText(o);
+            if (o.error) {
+                const err = document.createElement('span');
+                err.className = 'jf-error';
+                err.textContent = ' ' + o.error;
+                text.append(err);
+            }
+            about.append(title, text);
+            row.append(about);
+            if (o.state !== 'parting') {
+                const btn = document.createElement('button');
+                btn.className = 'btn btn-danger';
+                btn.textContent = 'Remove';
+                btn.setAttribute('aria-label', 'Remove the link of ' + (o.profile || 'a deleted profile'));
+                btn.onclick = () => removePlexOwn(o, btn);
+                row.append(btn);
+            }
+            return row;
+        }));
+    }
+
+    async function removePlexOwn(o, btn) {
+        if (!confirm('Remove the Plex account linked with ' + (o.profile || 'this profile') + '? Its Plex apps will no longer find the server.')) return;
+        btn.disabled = true;
+        try {
+            const response = await fetch(basePath + '/api/plex-bridge/own/' + encodeURIComponent(o.profileId), { method: 'DELETE' });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(data.error || 'Removing the link failed');
+            showPlexStatus(data.status);
+            showToast('Link removed');
+        } catch (err) {
+            showToast(err.message, 'error');
+            btn.disabled = false;
+        }
     }
 
     function plexBridgeProfiles() {
@@ -3848,7 +3994,9 @@
             localNetworks: value('plexBridgeNetworks').split(',').map(v => v.trim()).filter(Boolean),
             localProfileId: value('plexBridgeProfile'),
             publishUrls: value('plexBridgePublish').split(',').map(v => v.trim()).filter(Boolean),
-            profiles: plexBridgeProfiles()
+            profiles: plexBridgeProfiles(),
+            ownAccounts: document.getElementById('plexBridgeOwn').checked,
+            ownAccountPorts: value('plexBridgeOwnPorts')
         };
         const btn = document.getElementById('plexBridgeSaveBtn');
         btn.disabled = true;
@@ -3870,6 +4018,7 @@
         } catch (err) {
             showToast(err.message, 'error');
             document.getElementById('plexBridgeEnabled').checked = !!plexBridgeState.settings.enabled;
+            document.getElementById('plexBridgeOwn').checked = !!plexBridgeState.settings.ownAccounts;
         } finally {
             btn.disabled = false;
         }
