@@ -43,8 +43,38 @@ func drop(attr string) func(*http.Request, string) string {
 
 var counter atomic.Int64
 
-// All is the list of faults.
+// All is the list of faults. Those of "recording" need a server that records:
+// run them with -url against the bridge.
 var All = []Fault{
+	{Name: "recording-unmarked", Why: "the guide offers to record what is recorded already", Flow: "recording", Body: drop("(?:grandparentS|s)ubscriptionID")},
+	{Name: "recording-twice", Why: "one programme is recorded twice", Flow: "recording",
+		Header: func(_ *http.Request, res *http.Response) {
+			if res.StatusCode == http.StatusConflict {
+				res.StatusCode, res.Status = http.StatusOK, "200 OK"
+			}
+		}},
+	{Name: "recording-edit-ignored", Why: "a changed setting is not kept", Flow: "recording",
+		Request: func(r *http.Request) {
+			if r.Method == http.MethodPut && has(r, "/media/subscriptions/") {
+				r.URL.RawQuery = ""
+			}
+		}},
+	{Name: "recording-not-cancelled", Why: "a cancelled recording runs all the same", Flow: "recording",
+		Answer: func(_ http.ResponseWriter, r *http.Request) bool {
+			return r.Method == http.MethodDelete && has(r, "/media/grabbers/operations/")
+		}},
+	{Name: "recording-settings-ignored", Why: "the settings chosen at the start are lost", Flow: "recording",
+		Request: func(r *http.Request) {
+			if r.Method == http.MethodPost && r.URL.Path == "/media/subscriptions" {
+				q := r.URL.Query()
+				for k := range q {
+					if strings.HasPrefix(k, "prefs[") {
+						q.Del(k)
+					}
+				}
+				r.URL.RawQuery = q.Encode()
+			}
+		}},
 	{Name: "identity-needs-token", Why: "apps probe /identity before they have a token", Flow: "connect",
 		Answer: func(w http.ResponseWriter, r *http.Request) bool {
 			if r.URL.Path == "/identity" {

@@ -10,7 +10,7 @@ The rule: **every check passes on the real Plex Media Server first.** Only then 
 |---|---|
 | `media` | Synthetic library. Every picture shows its second, every audio track has its own tone, so a test can see *what* plays |
 | `pms` (Docker) | The reference: a real server, unclaimed, on `127.0.0.1:32500` |
-| `flows` | Plays through what apps do as Plex Web, Android, Android TV and iOS: connect, browse, play, seek, tracks, subtitles, progress, queues, lists, filters, notifications, live TV; `phone` repeats the Android app's own requests |
+| `flows` | Plays through what apps do as Plex Web, Android, Android TV and iOS: connect, browse, play, seek, tracks, subtitles, progress, queues, lists, filters, notifications, live TV, recordings; `phone` repeats the Android app's own requests |
 | `faults` | A proxy with one mistake at a time; a fault the flows pass is a gap in the lab |
 | `compare` | Same requests to two servers, reports differences in structure |
 | `record` | Proxy that writes down what an app really sends, without tokens |
@@ -108,9 +108,19 @@ Things the documents disagree on or leave out:
 - `/library/search` results have no `librarySectionID`.
 - `X-Forwarded-For` makes the server ask for a token, even from an allowed network.
 
+## Recordings: where each form comes from
+
+No real server answered a recording request here, so the `recording` flow is skipped on the reference and only shows that the bridge is consistent.
+
+- **Measured:** 401 without Plex Pass, and what live TV uses of the same routes: the rule and the operation of a running session, `inprogress`.
+- **From Plex's API document:** the template with its `parameters` and `Setting`s, the hint as `Video` or `Directory`, the `status` values, `includeGrabs`, `Metadata` as one object in an operation, 400, 403, 404 and 409, and that deleting a rule cancels what it has scheduled.
+- **From what Plezy sends and reads:** `targetLibrarySectionID` and `prefs[...]` next to the unchanged `parameters`, the mapping route with the provider's number, cancelling through the operation's `key`, `subscriptionID` and `grandparentSubscriptionID` in the guide, `timeline` events for a changed library.
+- **From Plex Web's code:** its record button needs a `subscribe` feature of the guide's provider.
+- **Guessed:** a film's template (type 1, "This Movie"), only planned airings under `scheduled` and only running ones under `operations`, `subscriptionType`, the key and flavour of the `subscribe` feature, `percent`, 404 for a programme that is over.
+
 ## What it cannot prove
 
-- Without Plex Pass the reference has an **empty guide** and answers **401 to every recording request**, unclaimed and with a free account alike (measured 2026-12-16, also with the owner's token). Guide and recordings are untested. That our XMLTV file is at fault is unlikely, two forms were tried, but only Plex Pass would show it.
+- Without Plex Pass the reference has an **empty guide** and answers **401 to every recording request**, unclaimed and with a free account alike (measured 2026-12-16, also with the owner's token). The reference's guide and recordings are untested; ours are only checked against documents and apps' code. That our XMLTV file is at fault is unlikely, two forms were tried, but only Plex Pass would show it.
 - The official phone app is installed in the emulator and waits for a sign-in. The TV app crashes in the emulator and needs a real device.
 - `plextv` follows public behaviour; nobody has compared it with the real plex.tv.
 - HDR, Dolby Vision, passthrough, and TV sets (Samsung, LG, Roku, Apple TV) need real devices.

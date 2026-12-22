@@ -97,7 +97,7 @@ Source: Plezy (GPL-3.0) at `b3d4e66`, read only. Behaviour is described in our o
 | 48 | Live TV: play, seek, stop | `POST .../tune`, decision + `start.m3u8`, timeline (LT:550, 701-843, 94-170) | PlaybackInfo with `AutoOpenLiveStream`, `/LiveStreams/Close` (JL:162-330); no time shift | yes: livetv.go, livetv_catchup.go | partly (tune and picture; no seek, no timeline) |
 | 49 | Live TV: on now | `/{provider}/hubs/discover?count&includeStations=1...` (LT:360) | not used by Plezy; Jellyfin has `/LiveTv/Programs/Recommended` | yes: livetv.go | no |
 | 50 | Favourite channels | plex.tv cloud: `epg.provider.plex.tv/settings/favoriteChannels` (LT:3-4, 854-893) | favourite flag of the channel | yes: favorites.go, livetv_state.go | no |
-| 51 | Recordings, rules | `/media/subscriptions*`, `/media/grabbers/operations/{id}` (LT:453-538) | `/LiveTv/Timers*`, `/LiveTv/SeriesTimers*` (JD:67-265) | yes: dvr*.go | no |
+| 51 | Recordings, rules | `/media/subscriptions*`, `/media/grabbers/operations/{id}` (LT:453-538) | `/LiveTv/Timers*`, `/LiveTv/SeriesTimers*` (JD:67-265) | yes: dvr*.go | `recording`, bridge only |
 | 52 | Capabilities | per server only: `transcoderVideo`, `allowMediaDeletion`, `/media/providers` features, DVR present. Everything else is fixed per server kind (server_capabilities.dart:89-127) | same table, Jellyfin column | yes: clientcaps.go | yes |
 
 **What the table says.** Most of the Plex bridge can reuse what the Jellyfin bridge already has. New for Plex are: play queues (35), one merged Continue Watching with removal (12, 13), ratings (39), hubs as server objects with keys (11), filter schema (6), BIF instead of tiles (32), the capture buffer (48), recording templates (51), and login through plex.tv (2, 3).
