@@ -59,6 +59,10 @@ func relink(body []byte, prefix string) []byte {
 func (s *Server) streaming(w http.ResponseWriter, r *http.Request) (p *play, base string) {
 	p = s.plays.bySecret(pathVar(r, "secret"))
 	if p != nil {
+		if _, ok := s.profile(p.caller.Profile.ID); !ok {
+			fail(w, http.StatusNotFound) // deleted or expired while it plays
+			return nil, ""
+		}
 		p.touch()
 		p.mu.Lock()
 		base = p.base

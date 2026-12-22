@@ -25,19 +25,26 @@ type watched struct {
 	stop   context.CancelFunc
 }
 
+// watchKey: each server looks for its own apps, so that stopping one of a
+// profile's servers does not silence the others.
+type watchKey struct {
+	server  *Server
+	profile string
+}
+
 // watchRecordings begins it for the app of a request and returns what ends it.
 func (s *Server) watchRecordings(r *http.Request) func() {
-	e, profile := s.events, who(r).Profile.ID
+	e, key := s.events, watchKey{s, who(r).Profile.ID}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	w := e.watches[profile]
+	w := e.watches[key]
 	if w == nil {
 		ctx, stop := context.WithCancel(context.Background())
 		w = &watched{stop: stop}
 		if e.watches == nil {
-			e.watches = map[string]*watched{}
+			e.watches = map[watchKey]*watched{}
 		}
-		e.watches[profile] = w
+		e.watches[key] = w
 		go s.recordingLoop(ctx, w, r.RemoteAddr)
 	}
 	w.apps++
@@ -47,7 +54,7 @@ func (s *Server) watchRecordings(r *http.Request) func() {
 		defer e.mu.Unlock()
 		if w.apps--; w.apps == 0 {
 			w.stop()
-			delete(e.watches, profile)
+			delete(e.watches, key)
 		}
 	}
 }
@@ -91,7 +98,7 @@ func (s *Server) tellRecordings(r *http.Request, last, now map[string]dto.BaseIt
 				}
 			}
 		}
-		s.events.tell(who(r).Profile.ID, "timeline", "TimelineEntry", map[string]any{"identifier": libraryID, "sectionID": section,
+		s.events.tell(s, who(r).Profile.ID, "timeline", "TimelineEntry", map[string]any{"identifier": libraryID, "sectionID": section,
 			"itemID": text(s.ids.num(it.ID)), "type": kind, "title": it.Name, "state": 5, "updatedAt": time.Now().Unix()})
 	}
 	for id, it := range now {

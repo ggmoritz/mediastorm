@@ -27,6 +27,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/gorilla/mux"
 
@@ -57,9 +58,10 @@ type UserService interface {
 	BelongsToAccount(profileID, accountID string) bool
 }
 
-// AccountService tells whether an account may still sign in.
+// AccountService tells whether an account is there and may still sign in.
 type AccountService interface {
 	IsExpired(id string) bool
+	Get(id string) (models.Account, bool)
 }
 
 // Deps wires the bridge to mediastorm.
@@ -81,42 +83,72 @@ type Deps struct {
 	PlexTV string
 }
 
-// Server is the Plex-compatible HTTP listener.
+// common is what the servers of one bridge share: the numbers of things, and
+// what profiles keep (ratings, lists, track choices). A profile finds them the
+// same on every server that shows it, and each file has one writer.
+type common struct {
+	ids    *idTable
+	store  *store
+	events *events
+	claims sync.Map // *sync.Mutex by machine ID (claiming)
+	// booking is held while a profile plans a recording, on whichever server:
+	// *sync.Mutex by profile.
+	booking sync.Map
+}
+
+// claiming is held while an identity is claimed at plex.tv: the server that
+// was replaced meanwhile may still be giving it back.
+func (c *common) claiming(machine string) *sync.Mutex {
+	m, _ := c.claims.LoadOrStore(machine, &sync.Mutex{})
+	return m.(*sync.Mutex)
+}
+
+func newCommon(dir string) *common {
+	return &common{ids: newIDTable(within(dir, "ids.json")), store: newStore(within(dir, "choices.json")), events: newEvents()}
+}
+
+// within is a file in dir, or "" (kept in memory only) without one.
+func within(dir, name string) string {
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, name)
+}
+
+// only limits a server to one profile of one account (own.go).
+type only struct{ profile, account string }
+
+// Server is one Plex Media Server as apps see it: one identity, which can be
+// linked to one Plex account, on a port of its own.
 type Server struct {
 	deps      Deps
 	cfg       config.PlexBridgeSettings
 	machineID string
-	ids       *idTable
-	store     *store
-	plays     *plays
-	queues    *queues
-	events    *events
-	lives     *lives
-	link      *link
-	tokens    transients
-	logoKey   []byte
-	started   time.Time
-	handler   http.Handler
+	only      *only // nil: the main server
+	*common
+	plays   *plays
+	queues  *queues
+	lives   *lives
+	link    *link
+	tokens  transients
+	logoKey []byte
+	started time.Time
+	handler http.Handler
+	quit    chan struct{} // closed when the server stops
 
 	mu      sync.Mutex
-	booking sync.Map      // profile -> *sync.Mutex, held while it plans a recording
-	quit    chan struct{} // closed when the server stops
-	quits   sync.Once
 	httpSrv *http.Server
 }
 
-// New builds a server; machineID is its permanent identity (EnsureMachineID).
-func New(deps Deps, cfg config.PlexBridgeSettings, machineID string) *Server {
-	file := func(name string) string {
-		if deps.CacheDir == "" {
-			return ""
-		}
-		return filepath.Join(deps.CacheDir, "plex_bridge", name)
-	}
-	s := &Server{deps: deps, cfg: cfg, machineID: machineID, ids: newIDTable(file("ids.json")), store: newStore(file("choices.json")),
-		plays: newPlays(), queues: newQueues(), events: newEvents(), lives: newLives(), started: time.Now(), quit: make(chan struct{})}
+// bridgeDir is where the bridge keeps its files ("": nowhere).
+func bridgeDir(cacheDir string) string { return within(cacheDir, "plex_bridge") }
+
+// newServer builds a server; machineID is its permanent identity and dir its
+// folder, for the link, the certificate and the key of the logo paths.
+func newServer(deps Deps, cfg config.PlexBridgeSettings, machineID, dir string, shared *common, limit *only) *Server {
+	s := &Server{deps: deps, cfg: cfg, machineID: machineID, only: limit, common: shared,
+		plays: newPlays(), queues: newQueues(), lives: newLives(), started: time.Now(), quit: make(chan struct{})}
 	s.lives.ended = func(l *live) { s.grabActivity(l, "ended") }
-	dir := file("")
 	s.link, s.logoKey = newLink(s, deps.PlexTV, dir), logoKey(dir)
 	r := mux.NewRouter()
 	r.UseEncodedPath()
@@ -185,21 +217,26 @@ func (s *Server) port() int {
 	return config.DefaultPlexBridgePort
 }
 
-// Shutdown stops listening and stores what is not stored yet.
+// Shutdown stops the server for good.
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.quits.Do(func() { close(s.quit) }) // apps' notification sockets end with it
-	s.link.stop()
-	var err error
-	if s.httpSrv != nil {
-		short, cancel := context.WithTimeout(ctx, 5*time.Second)
-		if err = s.httpSrv.Shutdown(short); err != nil {
-			_ = s.httpSrv.Close()
-		}
-		cancel()
+	select {
+	case <-s.quit:
+		return nil
+	default:
+		close(s.quit) // apps' notification sockets end with it
 	}
-	s.ids.close()
+	s.link.stop()
+	if s.httpSrv == nil {
+		return nil
+	}
+	short, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	err := s.httpSrv.Shutdown(short)
+	if err != nil {
+		_ = s.httpSrv.Close()
+	}
 	return err
 }
 
@@ -212,11 +249,27 @@ func (s *Server) settings() config.PlexBridgeSettings {
 	return s.cfg
 }
 
+// name is what apps call the server. One of a profile's own carries the
+// profile's name, so that apps with several of them can tell them apart.
 func (s *Server) name() string {
-	if n := strings.TrimSpace(s.settings().ServerName); n != "" {
-		return n
+	n := strings.TrimSpace(s.settings().ServerName)
+	if n == "" {
+		n = "mediastorm"
 	}
-	return "mediastorm"
+	if s.only != nil {
+		p, _ := s.deps.Users.Get(s.only.profile)
+		// It goes into a header, which takes no line breaks and the like.
+		who := strings.TrimSpace(strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return -1
+			}
+			return r
+		}, p.Name))
+		if who != "" {
+			n += " (" + who + ")"
+		}
+	}
+	return n
 }
 
 // front does what every answer needs: the protocol header, CORS and preflight.
@@ -274,172 +327,6 @@ func intParam(r *http.Request, name string, def int) int {
 func flag(r *http.Request, name string) bool {
 	v := param(r, name)
 	return v == "1" || strings.EqualFold(v, "true")
-}
-
-type callerKey struct{}
-
-// who returns the client of an authenticated request. The core lists a file
-// that holds several episodes once per episode for it, as Plex does, and its
-// live recordings begin with the source's DVR window, as far as it reaches.
-func who(r *http.Request) jellyfinbridge.Caller {
-	c, _ := r.Context().Value(callerKey{}).(jellyfinbridge.Caller)
-	c.OneItemPerEpisode, c.LiveBacklog, c.TimersOwnRule = true, true, true
-	return c
-}
-
-func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if _, known := r.Context().Value(callerKey{}).(jellyfinbridge.Caller); known {
-			next(w, r) // the bridge asks itself (uriItems)
-			return
-		}
-		c, code := s.identify(r)
-		if code != 0 {
-			fail(w, code)
-			return
-		}
-		next(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, c)))
-	}
-}
-
-// authenticate finds the profile behind a request.
-func (s *Server) authenticate(r *http.Request) (jellyfinbridge.Caller, bool) {
-	c, code := s.identify(r)
-	return c, code == 0
-}
-
-// identify finds the profile behind a request: by a token from plex.tv, by a
-// token of the bridge or a transient one, or, without one, the profile set
-// for local networks.
-// It returns the status to refuse with, or 0.
-func (s *Server) identify(r *http.Request) (jellyfinbridge.Caller, int) {
-	if c, ok := s.fromTransient(r); ok {
-		return c, 0
-	}
-	c, ok, _ := s.fromPlexTV(r, false)
-	if ok {
-		return c, 0
-	}
-	c, ok = s.fromBridge(r)
-	if ok {
-		return c, 0
-	}
-	c, ok, offline := s.fromPlexTV(r, true)
-	if ok {
-		return c, 0
-	}
-	if offline {
-		return c, http.StatusServiceUnavailable
-	}
-	return c, http.StatusUnauthorized
-}
-
-// fromPlexTV accepts the tokens plex.tv gives to the owner and the people
-// the server is shared with; only with ask is plex.tv asked about a new one.
-// offline is set when plex.tv would have to be asked and cannot be.
-func (s *Server) fromPlexTV(r *http.Request, ask bool) (c jellyfinbridge.Caller, ok, offline bool) {
-	token := param(r, "X-Plex-Token")
-	if token == "" || s.link == nil {
-		return c, false, false
-	}
-	m, err := s.link.known(token)
-	if ask && errors.Is(err, errUnknown) {
-		m, err = s.link.member(r.Context(), token, clientHost(r))
-	}
-	if err != nil {
-		return c, false, errors.Is(err, errOffline)
-	}
-	c, ok = s.callerFor(m)
-	if !ok {
-		return c, false, false
-	}
-	c.Client, c.Device, c.DeviceID, c.Version = param(r, "X-Plex-Product"), param(r, "X-Plex-Device-Name"), param(r, "X-Plex-Client-Identifier"), param(r, "X-Plex-Version")
-	if c.Device == "" {
-		c.Device = param(r, "X-Plex-Device")
-	}
-	return c, true, false
-}
-
-// callerFor is the profile set for a Plex user.
-func (s *Server) callerFor(m linkMember) (jellyfinbridge.Caller, bool) {
-	id := s.settings().Profiles[strconv.FormatInt(m.ID, 10)]
-	if id == "" {
-		return jellyfinbridge.Caller{}, false
-	}
-	profile, ok := s.deps.Users.Get(id)
-	if !ok || s.deps.Accounts != nil && s.deps.Accounts.IsExpired(profile.AccountID) {
-		return jellyfinbridge.Caller{}, false
-	}
-	return jellyfinbridge.Caller{Profile: profile, Session: models.Session{AccountID: profile.AccountID, Scope: models.SessionScopePlex, ScopeResource: profile.ID, ExpiresAt: time.Now().Add(time.Hour)}}, true
-}
-
-// fromBridge accepts the bridge's own tokens and, without a token, the
-// profile set for local networks.
-func (s *Server) fromBridge(r *http.Request) (jellyfinbridge.Caller, bool) {
-	c := jellyfinbridge.Caller{
-		Client: param(r, "X-Plex-Product"), Device: param(r, "X-Plex-Device-Name"),
-		DeviceID: param(r, "X-Plex-Client-Identifier"), Version: param(r, "X-Plex-Version"),
-	}
-	if c.Device == "" {
-		c.Device = param(r, "X-Plex-Device")
-	}
-	if token := param(r, "X-Plex-Token"); token != "" {
-		session, err := s.deps.Sessions.ValidateScoped(token, models.SessionScopePlex)
-		if err != nil || s.deps.Accounts != nil && s.deps.Accounts.IsExpired(session.AccountID) {
-			return c, false
-		}
-		profile, ok := s.deps.Users.Get(session.ScopeResource)
-		if !ok || !s.deps.Users.BelongsToAccount(profile.ID, session.AccountID) {
-			return c, false
-		}
-		c.Session, c.Profile = session, profile
-		return c, true
-	}
-	cfg := s.settings()
-	if cfg.LocalProfileID == "" || !fromNetwork(r, cfg.LocalNetworks) {
-		return c, false
-	}
-	profile, ok := s.deps.Users.Get(cfg.LocalProfileID)
-	if !ok || s.deps.Accounts != nil && s.deps.Accounts.IsExpired(profile.AccountID) {
-		return c, false
-	}
-	c.Profile = profile
-	c.Session = models.Session{AccountID: profile.AccountID, Scope: models.SessionScopePlex, ScopeResource: profile.ID, ExpiresAt: time.Now().Add(24 * time.Hour)}
-	return c, true
-}
-
-// clientHost is the address a request came from.
-func clientHost(r *http.Request) string {
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		return host
-	}
-	return r.RemoteAddr
-}
-
-// fromNetwork reports whether a request comes straight from one of the
-// networks. A forwarded one does not: the address is then only the proxy's.
-func fromNetwork(r *http.Request, networks []string) bool {
-	if r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("Forwarded") != "" || r.Header.Get("X-Real-Ip") != "" {
-		return false
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return false
-	}
-	ip := net.ParseIP(host)
-	if ip == nil {
-		return false
-	}
-	for _, n := range networks {
-		n = strings.TrimSpace(n)
-		if _, network, err := net.ParseCIDR(n); err == nil && network.Contains(ip) {
-			return true
-		}
-		if one := net.ParseIP(n); one != nil && one.Equal(ip) {
-			return true
-		}
-	}
-	return false
 }
 
 // coreError is a refusal by the core.

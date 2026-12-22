@@ -17,15 +17,18 @@ import (
 )
 
 // Notifications. Apps listen on a websocket (or an event stream) to refresh
-// what they show. Everyone hears of the own profile's changes only.
+// what they show. Everyone hears of the own profile's changes only: of titles
+// that changed on every server that shows the profile, of playbacks on the one
+// they run on.
 
 type events struct {
 	mu      sync.Mutex
 	subs    map[*listener]bool
-	watches map[string]*watched // by profile (recordings_watch.go)
+	watches map[watchKey]*watched // recordings_watch.go
 }
 
 type listener struct {
+	server  *Server
 	profile string
 	out     chan notice
 }
@@ -37,8 +40,8 @@ type notice struct {
 
 func newEvents() *events { return &events{subs: map[*listener]bool{}} }
 
-func (e *events) listen(profile string) (*listener, func()) {
-	l := &listener{profile: profile, out: make(chan notice, 64)}
+func (e *events) listen(server *Server, profile string) (*listener, func()) {
+	l := &listener{server: server, profile: profile, out: make(chan notice, 64)}
 	e.mu.Lock()
 	e.subs[l] = true
 	e.mu.Unlock()
@@ -49,9 +52,10 @@ func (e *events) listen(profile string) (*listener, func()) {
 	}
 }
 
-// tell sends a notification. A listener that does not keep up misses it:
-// every notification only says that something can be read anew.
-func (e *events) tell(profile, kind, list string, entry map[string]any) {
+// tell sends a notification to the profile's listeners, on one server or (nil)
+// on all. A listener that does not keep up misses it: every notification only
+// says that something can be read anew.
+func (e *events) tell(server *Server, profile, kind, list string, entry map[string]any) {
 	body, err := json.Marshal(map[string]any{"type": kind, "size": 1, list: []any{entry}})
 	if err != nil {
 		return
@@ -59,7 +63,7 @@ func (e *events) tell(profile, kind, list string, entry map[string]any) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for l := range e.subs {
-		if l.profile == profile {
+		if l.profile == profile && (server == nil || l.server == server) {
 			select {
 			case l.out <- notice{kind, body}:
 			default:
@@ -78,7 +82,7 @@ func (e *events) playing(s *Server, p *play) {
 	if tuned != nil {
 		num, key = text(s.ids.brief("live:"+tuned.id)), tuned.key()
 	}
-	e.tell(c.Profile.ID, "playing", "PlaySessionStateNotification", map[string]any{
+	e.tell(s, c.Profile.ID, "playing", "PlaySessionStateNotification", map[string]any{
 		"sessionKey": text(p.number), "clientIdentifier": c.DeviceID, "guid": "", "ratingKey": num, "url": "", "key": key,
 		"viewOffset": offset, "state": state,
 	})
@@ -94,7 +98,7 @@ func (e *events) changed(s *Server, r *http.Request, guid string) {
 	if kind == 0 {
 		kind = 1
 	}
-	e.tell(who(r).Profile.ID, "timeline", "TimelineEntry", map[string]any{
+	e.tell(nil, who(r).Profile.ID, "timeline", "TimelineEntry", map[string]any{
 		"identifier": libraryID, "sectionID": text(s.sectionOf(r, s.sections(r), it).num), "itemID": text(s.ids.num(guid)), "type": kind, "title": it.Name,
 		"state": 5, "updatedAt": time.Now().Unix(),
 	})
@@ -131,7 +135,7 @@ func (s *Server) handleSocket(w http.ResponseWriter, r *http.Request) {
 	if rw.Flush() != nil {
 		return
 	}
-	l, leave := s.events.listen(who(r).Profile.ID)
+	l, leave := s.events.listen(s, who(r).Profile.ID)
 	defer leave()
 	defer s.watchRecordings(r)()
 	pongs, gone := make(chan []byte, 4), make(chan struct{})
@@ -236,7 +240,7 @@ func (s *Server) handleEventStream(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError)
 		return
 	}
-	l, leave := s.events.listen(who(r).Profile.ID)
+	l, leave := s.events.listen(s, who(r).Profile.ID)
 	defer leave()
 	defer s.watchRecordings(r)()
 	w.Header().Set("Content-Type", "text/event-stream")

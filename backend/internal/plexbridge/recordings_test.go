@@ -651,7 +651,7 @@ func TestLibraryHearsOfRecordings(t *testing.T) {
 	s.auth(func(_ http.ResponseWriter, r *http.Request) {
 		first, second = s.watchRecordings(r), s.watchRecordings(r)
 	})(httptest.NewRecorder(), r)
-	l, leave := s.events.listen("p1")
+	l, leave := s.events.listen(s.Server, "p1")
 	defer leave()
 	next := func() map[string]any {
 		t.Helper()

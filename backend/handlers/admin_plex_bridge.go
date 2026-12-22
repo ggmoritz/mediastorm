@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gorilla/mux"
+
 	"novastream/config"
 	"novastream/models"
 )
@@ -21,6 +23,10 @@ type PlexBridgeStatus struct {
 	MachineID string `json:"machineId,omitempty"`
 	Error     string `json:"error,omitempty"`
 	PlexTV    any    `json:"plexTv,omitempty"` // the link to a Plex account
+	Own       any    `json:"own,omitempty"`    // the servers of people's own accounts
+	OwnError  string `json:"ownError,omitempty"`
+	// Refused are profiles in the settings whose account has expired or is gone.
+	Refused []string `json:"refused,omitempty"`
 }
 
 // PlexBridgeController starts and stops the bridge and links it to plex.tv.
@@ -31,6 +37,7 @@ type PlexBridgeController interface {
 	Claim(ctx context.Context, code string) error
 	Unlink(ctx context.Context) error
 	Sync(ctx context.Context) error
+	UnlinkOwn(ctx context.Context, profileID string) error
 }
 
 // PlexBridgeAdmin serves the Plex bridge's settings and whether it runs.
@@ -136,6 +143,33 @@ func (a *PlexBridgeAdmin) Put(w http.ResponseWriter, r *http.Request) {
 	if len(uris) == 0 {
 		in.PublishURLs = nil
 	}
+	in.OwnAccountPorts = strings.TrimSpace(in.OwnAccountPorts)
+	ports, err := in.OwnPorts()
+	if err != nil {
+		writeBridgeError(w, http.StatusBadRequest, "ports for own accounts: "+err.Error())
+		return
+	}
+	if in.OwnAccounts {
+		if len(ports) == 0 {
+			writeBridgeError(w, http.StatusBadRequest, "own accounts need ports besides the main one")
+			return
+		}
+		cur, err := a.cfg.Load()
+		if err != nil {
+			writeBridgeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		jellyfin := cur.JellyfinBridge.Port
+		if jellyfin == 0 {
+			jellyfin = 8096
+		}
+		for _, p := range ports {
+			if p == cur.Server.Port || p == jellyfin {
+				writeBridgeError(w, http.StatusBadRequest, "mediastorm itself uses port "+strconv.Itoa(p)+": choose others for own accounts")
+				return
+			}
+		}
+	}
 	if err := a.cfg.Update(func(s *config.Settings) error {
 		s.PlexBridge = in
 		return nil
@@ -181,6 +215,11 @@ func (a *PlexBridgeAdmin) Unlink(w http.ResponseWriter, r *http.Request) {
 // Sync asks plex.tv again who may use the bridge.
 func (a *PlexBridgeAdmin) Sync(w http.ResponseWriter, r *http.Request) {
 	a.act(w, r, a.ctrl.Sync)
+}
+
+// UnlinkOwn ends the link of a profile with its user's own Plex account.
+func (a *PlexBridgeAdmin) UnlinkOwn(w http.ResponseWriter, r *http.Request) {
+	a.act(w, r, func(ctx context.Context) error { return a.ctrl.UnlinkOwn(ctx, mux.Vars(r)["profileID"]) })
 }
 
 func (a *PlexBridgeAdmin) act(w http.ResponseWriter, r *http.Request, fn func(context.Context) error) {

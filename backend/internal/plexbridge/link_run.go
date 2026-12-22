@@ -48,6 +48,7 @@ func (l *link) startWork() {
 func (l *link) stop() {
 	l.mu.Lock()
 	l.stopped = true
+	l.end()
 	if l.cancel != nil {
 		l.cancel()
 		l.cancel = nil
@@ -251,11 +252,17 @@ func (l *link) event(ctx context.Context, msg string) {
 var cgnatNet = netip.MustParsePrefix("100.64.0.0/10")
 
 // publishURIs are the addresses published at plex.tv: the configured ones,
-// else every private IPv4 address of the host with the bridge's port.
+// else every private IPv4 address of the host with the bridge's port. The
+// configured ones name the main server's port as it is reached from outside;
+// a server of one's own is on the same hosts, at its own port.
 func (s *Server) publishURIs() []string {
 	var out []string
 	for _, u := range s.settings().PublishURLs {
-		if u = strings.TrimRight(strings.TrimSpace(u), "/"); u != "" {
+		u = strings.TrimRight(strings.TrimSpace(u), "/")
+		if s.only != nil {
+			u = withPort(u, s.port())
+		}
+		if u != "" && !slices.Contains(out, u) {
 			out = append(out, u)
 		}
 	}
@@ -281,6 +288,15 @@ func (s *Server) publishURIs() []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// withPort is an address with another port, or "" if it is none.
+func withPort(address string, port int) string {
+	u, err := url.Parse(address)
+	if err != nil || u.Hostname() == "" {
+		return ""
+	}
+	return u.Scheme + "://" + net.JoinHostPort(u.Hostname(), strconv.Itoa(port))
 }
 
 // serverEntry describes the server and the owner's libraries for servers.xml.

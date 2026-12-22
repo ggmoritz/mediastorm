@@ -264,7 +264,7 @@ func TestTuningAgainGivesTheTunerBack(t *testing.T) {
 func TestTuneNamesItsActivity(t *testing.T) {
 	s := newTestServer(t)
 	liveCore(t, s)
-	heard, leave := s.events.listen("p1")
+	heard, leave := s.events.listen(s.Server, "p1")
 	defer leave()
 	next := func(want string) map[string]any {
 		t.Helper()

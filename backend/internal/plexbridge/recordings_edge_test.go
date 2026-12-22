@@ -3,11 +3,14 @@ package plexbridge
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -175,4 +178,63 @@ func TestConnectionsEndWithServer(t *testing.T) {
 	}
 	<-stream
 	wait(0)
+}
+
+// A profile can be shown by two servers. Each looks at the recordings for its
+// own apps, so when one stops, the other's apps still hear of them, once; and
+// planning on both at once is held by one lock.
+func TestRecordingsOnTwoServers(t *testing.T) {
+	old := recordingInterval
+	recordingInterval = 10 * time.Millisecond
+	t.Cleanup(func() { recordingInterval = old })
+	s, _ := newRecorder(t)
+	var status atomic.Value
+	status.Store("InProgress")
+	s.core.handle("GET /livetv/recordings", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(dto.QueryResult[dto.BaseItemDto]{Items: []dto.BaseItemDto{{ID: "e1", Name: "Film", Status: status.Load().(string)}}})
+	})
+	own := newServer(s.deps, s.cfg, strings.Repeat("b", 40), t.TempDir(), s.common, nil)
+	r := httptest.NewRequest("GET", "/", nil)
+	r.Header.Set("X-Plex-Token", "plex-p1")
+	heard := map[*Server]*listener{}
+	for _, x := range []*Server{s.Server, own} {
+		x.auth(func(_ http.ResponseWriter, r *http.Request) { t.Cleanup(x.watchRecordings(r)) })(httptest.NewRecorder(), r)
+		l, leave := s.events.listen(x, "p1")
+		t.Cleanup(leave)
+		heard[x] = l
+	}
+	hears := func(x *Server, want bool) {
+		t.Helper()
+		wait := 5 * time.Second
+		if !want {
+			wait = 20 * recordingInterval
+		}
+		select {
+		case <-heard[x].out:
+			if !want {
+				t.Error("announced where it should not be")
+			}
+		case <-time.After(wait):
+			if want {
+				t.Error("nothing was announced")
+			}
+		}
+	}
+	time.Sleep(5 * recordingInterval) // both have looked once
+	status.Store("Completed")
+	hears(s.Server, true)
+	hears(own, true)
+	hears(own, false) // not a second time, by the other server
+	if err := s.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(5 * recordingInterval)
+	status.Store("Error")
+	hears(own, true)
+	hears(s.Server, false)
+
+	lock, _ := s.booking.LoadOrStore("p1", new(sync.Mutex))
+	if same, _ := own.booking.LoadOrStore("p1", new(sync.Mutex)); same != lock {
+		t.Error("two servers can plan the same recording at once")
+	}
 }

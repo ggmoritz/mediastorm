@@ -124,6 +124,12 @@ type testServer struct {
 	anonymous bool
 }
 
+// New builds a main server on its own.
+func New(deps Deps, cfg config.PlexBridgeSettings, machineID string) *Server {
+	dir := bridgeDir(deps.CacheDir)
+	return newServer(deps, cfg, machineID, dir, newCommon(dir), nil)
+}
+
 func newTestServer(t *testing.T) *testServer {
 	core := &testCore{routes: map[string]http.HandlerFunc{}}
 	s := New(Deps{CacheDir: t.TempDir(), Core: core, Sessions: testSessions{}, Users: testUsers{}}, config.PlexBridgeSettings{}, strings.Repeat("a", 40))
@@ -651,16 +657,16 @@ func TestStreamFilesNeedTheSecret(t *testing.T) {
 
 func TestNotificationsStayInTheAccount(t *testing.T) {
 	e := newEvents()
-	mine, leave := e.listen("a1")
+	mine, leave := e.listen(nil, "a1")
 	defer leave()
-	other, leaveOther := e.listen("a2")
+	other, leaveOther := e.listen(nil, "a2")
 	defer leaveOther()
-	e.tell("a1", "playing", "PlaySessionStateNotification", map[string]any{"state": "playing"})
+	e.tell(nil, "a1", "playing", "PlaySessionStateNotification", map[string]any{"state": "playing"})
 	if len(mine.out) != 1 || len(other.out) != 0 {
 		t.Fatalf("heard by %d and %d", len(mine.out), len(other.out))
 	}
 	for range 1000 { // a listener that does not read must not block the others
-		e.tell("a1", "playing", "PlaySessionStateNotification", nil)
+		e.tell(nil, "a1", "playing", "PlaySessionStateNotification", nil)
 	}
 }
 

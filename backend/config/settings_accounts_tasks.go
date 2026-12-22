@@ -144,6 +144,11 @@ type PlexBridgeSettings struct {
 	// with the port; behind Docker's bridge network that is the
 	// container's, so set the host's here.
 	PublishURLs []string `json:"publishUrls,omitempty"`
+	// OwnAccounts lets users link their own Plex account with a profile of
+	// theirs: it gets a server of its own on one of OwnAccountPorts (as
+	// "32420-32429, 32440"; default DefaultPlexOwnPorts).
+	OwnAccounts     bool   `json:"ownAccounts,omitempty"`
+	OwnAccountPorts string `json:"ownAccountPorts,omitempty"`
 }
 
 // JellyfinBridgeSettings controls the optional Jellyfin-compatible server that
