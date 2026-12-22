@@ -20,7 +20,7 @@ func (s *Server) claimed() bool { return s.link != nil && s.link.linked() }
 
 // features are the abilities reported to apps. Only what the bridge really
 // does is listed, and never a Plex Pass the account does not have.
-const features = "adaptive_bitrate,collections,home,livetv,server-manager,type-first"
+const features = "collections,home,livetv,server-manager,type-first"
 
 // hasPass reports whether the linked account has a Plex Pass.
 func (s *Server) hasPass() bool {
@@ -31,7 +31,31 @@ func (s *Server) hasPass() bool {
 	return linked && pass
 }
 
-// about writes the attributes shared by / and /media/providers.
+// converts reports whether files can be converted for an app: that takes
+// FFmpeg and HLS streaming, without which mediastorm plays files as they are.
+func (s *Server) converts() bool { return s.deps.Converts == nil || s.deps.Converts() }
+
+// converting counts the playbacks that are converted now.
+func (s *Server) converting() (n int) {
+	for _, p := range s.plays.active() {
+		p.mu.Lock()
+		if p.base != "" {
+			n++
+		}
+		p.mu.Unlock()
+	}
+	return n
+}
+
+// about writes the attributes shared by / and /media/providers. Apps show or
+// hide functions by them, so each says what the bridge does, not what a Plex
+// server could: a function that is not there is named with false, as some apps
+// take a missing attribute for true.
+//
+// Most functions are not switched here. Plex Web and the Android app derive
+// them from the version alone (Version); what changes a library (editing,
+// merging, artwork) they offer only where the provider has the feature
+// "manage", which the bridge leaves out.
 func (s *Server) about(c *node) *node {
 	signedIn, owner, pass, linked := "none", "", false, false
 	if s.link != nil {
@@ -45,18 +69,20 @@ func (s *Server) about(c *node) *node {
 		abilities += ",dvr" // recording belongs to the pass
 	}
 	tls := s.link != nil && s.link.cert.Load() != nil
-	return c.set("allowCameraUpload", false).set("allowChannelAccess", true).set("allowSharing", true).set("allowSync", false).set("allowTuners", true).
-		set("apiVersion", "1.2.5").set("backgroundProcessing", true).set("certificate", tls).set("companionProxy", true).set("countryCode", "usa").
-		set("diagnostics", "logs").set("eventStream", true).set("friendlyName", s.name()).set("hubSearch", true).set("itemClusters", true).
+	convert := s.converts()
+	return c.set("allowCameraUpload", false).set("allowChannelAccess", false).set("allowMediaDeletion", false).set("allowSharing", true).set("allowSync", false).set("allowTuners", true).
+		set("apiVersion", "1.2.5").set("audiobook", false).set("backgroundProcessing", false).set("certificate", tls).set("companionProxy", false).set("countryCode", "usa").
+		set("diagnostics", "").set("eventStream", true).set("friendlyName", s.name()).set("hubSearch", true).set("isDesktop", false).set("itemClusters", false).
 		set("livetv", 7).set("machineIdentifier", s.machineID).set("mediaProviders", true).set("multiuser", true).set("musicAnalysis", 0).
 		set("myPlex", linked).set("myPlexMappingState", "unknown").set("myPlexSigninState", signedIn).set("myPlexSubscription", pass).set("myPlexUsername", owner).
-		set("offlineTranscode", 0).set("ownerFeatures", abilities).set("platform", "Linux").set("platformVersion", "6.1").set("pluginHost", false).
-		set("pushNotifications", false).set("readOnlyLibraries", true).set("streamingBrainABRVersion", 3).set("streamingBrainVersion", 2).set("sync", false).
-		set("transcoderActiveVideoSessions", 0).set("transcoderAudio", true).set("transcoderLyrics", false).set("transcoderSubtitles", true).set("transcoderVideo", true).
+		set("offlineTranscode", 0).set("ownerFeatures", abilities).set("photoAutoTag", false).set("platform", "Linux").set("platformVersion", "6.1").set("pluginHost", false).
+		set("pushNotifications", false).set("readOnlyLibraries", true).set("streamingBrainABRVersion", 0).set("streamingBrainVersion", 2).set("sync", false).
+		set("transcoderActiveVideoSessions", s.converting()).set("transcoderAudio", convert).set("transcoderLyrics", false).set("transcoderPhoto", true).
+		set("transcoderSubtitles", convert).set("transcoderVideo", convert).set("transcoderVideoRemuxOnly", false).
 		set("transcoderVideoBitrates", "64,96,208,320,720,1500,2000,3000,4000,8000,10000,12000,20000").
 		set("transcoderVideoQualities", "0,1,2,3,4,5,6,7,8,9,10,11,12").
 		set("transcoderVideoResolutions", "128,128,160,240,320,480,768,720,720,1080,1080,1080,1080").
-		set("updatedAt", s.started.Unix()).set("updater", false).set("version", Version).set("voiceSearch", true)
+		set("updatedAt", s.started.Unix()).set("updater", false).set("version", Version).set("voiceSearch", false)
 }
 
 func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
@@ -143,7 +169,7 @@ func (s *Server) routes(r *mux.Router) {
 	a("/media/providers", s.handleProviders, get...)
 	a("/:/prefs", s.handlePrefs, get...)
 	for _, p := range []string{"/servers", "/clients", "/clients/profiles", "/system/agents", "/butler", "/updater/status", "/statistics/media",
-		"/statistics/bandwidth", "/devices", "/channels/all", "/player/proxy/poll", "/myplex/claim", "/library/matches", "/diagnostics", "/system"} {
+		"/statistics/bandwidth", "/devices", "/channels/all", "/player/proxy/poll", "/myplex/claim", "/diagnostics", "/system"} {
 		a(p, empty, get...)
 	}
 	a("/updater/check", empty, http.MethodPut) // the phone app asks after signing in
@@ -151,6 +177,7 @@ func (s *Server) routes(r *mux.Router) {
 	a("/library", s.handleSections, get...)
 	a("/library/sections", s.handleSections, get...)
 	a("/library/all", s.handleCatalogued, get...) // discover.go
+	a("/library/matches", s.handleMatches, get...)
 	a("/library/sections/all", s.handleSections, get...)
 	a("/library/sections/{section:[0-9]+}", s.handleSection, get...)
 	a("/library/sections/{section:[0-9]+}/{list:all|unwatched|newest|recentlyAdded}", s.handleAll, get...)

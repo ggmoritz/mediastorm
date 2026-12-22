@@ -162,10 +162,54 @@ func (s *Server) catalogued(r *http.Request) (dto.BaseItemDto, bool) {
 	if c.kind == "season" {
 		return s.seasonOf(r, show, c.season)
 	}
+	return s.episodeOf(r, show, c.season, c.episode)
+}
+
+func (s *Server) episodeOf(r *http.Request, show dto.BaseItemDto, season, number int) (dto.BaseItemDto, bool) {
 	for _, ep := range s.episodes(r, show) {
-		if deref(ep.ParentIndexNumber) == c.season && deref(ep.IndexNumber) == c.episode {
+		if deref(ep.ParentIndexNumber) == season && deref(ep.IndexNumber) == number {
 			return ep, true
 		}
+	}
+	return dto.BaseItemDto{}, false
+}
+
+// handleMatches finds the title that hints describe: a guid, or a name with
+// its year, for an episode its show's name with season and number.
+func (s *Server) handleMatches(w http.ResponseWriter, r *http.Request) {
+	it, ok := s.catalogued(r)
+	if !ok {
+		it, ok = s.hinted(r)
+	}
+	c := container().set("allowSync", false).set("identifier", libraryID).set("size", 0)
+	if ok {
+		c.set("size", 1).add(s.metadata(it, view{section: s.sectionOf(r, s.sections(r), it), req: r}).set("score", 100))
+	}
+	reply(w, r, c)
+}
+
+func (s *Server) hinted(r *http.Request) (dto.BaseItemDto, bool) {
+	c := catalogued{title: strings.TrimSpace(param(r, "title")), year: intParam(r, "year", 0), ids: map[string]string{}}
+	if scheme, id, ok := strings.Cut(param(r, "guid"), "://"); ok && id != "" {
+		c.ids[scheme] = id // imdb://tt0032138
+	}
+	kind := plexType[param(r, "type")]
+	if kind == dto.KindEpisode {
+		c = catalogued{title: strings.TrimSpace(param(r, "grandparentTitle")), year: intParam(r, "grandparentYear", 0)}
+	}
+	if c.title == "" {
+		return dto.BaseItemDto{}, false
+	}
+	switch kind {
+	case dto.KindMovie, dto.KindSeries:
+		return s.titleOf(r, c, kind)
+	case dto.KindEpisode:
+		season, number := intParam(r, "parentIndex", -1), intParam(r, "index", -1)
+		show, ok := s.titleOf(r, c, dto.KindSeries)
+		if !ok || season < 0 || number < 0 {
+			return dto.BaseItemDto{}, false
+		}
+		return s.episodeOf(r, show, season, number)
 	}
 	return dto.BaseItemDto{}, false
 }

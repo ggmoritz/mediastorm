@@ -74,6 +74,8 @@ type Deps struct {
 	Settings func() (config.PlexBridgeSettings, error)
 	// FFmpeg is the program that repacks segments for DASH ("": from PATH).
 	FFmpeg func() string
+	// Converts reports whether mediastorm can convert files (nil: it can).
+	Converts func() bool
 	// PlexTV replaces plex.tv and its other hosts with one base URL, for
 	// tests; "" is the real service.
 	PlexTV string

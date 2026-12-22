@@ -72,6 +72,9 @@ func (s *Server) prepare(r *http.Request, p *play, it dto.BaseItemDto, index int
 	}
 	pick.apply(&src)
 	v := w.judge(factsOf(src))
+	if !v.direct && !s.converts() {
+		return errNoVersion
+	}
 	if i := w.picture(src); i > 0 && !v.direct {
 		v.burn, v.video, v.videoCodec = true, false, "h264"
 		ask["AllowVideoStreamCopy"] = false
