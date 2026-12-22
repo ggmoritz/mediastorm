@@ -170,9 +170,12 @@ func (a plexBridgeController) Apply(cfg config.PlexBridgeSettings) error { retur
 
 func (a plexBridgeController) Status() handlers.PlexBridgeStatus {
 	st := a.c.Status()
-	out := handlers.PlexBridgeStatus{Running: st.Running, Port: st.Port, MachineID: st.MachineID, Error: st.Error}
+	out := handlers.PlexBridgeStatus{Running: st.Running, Port: st.Port, MachineID: st.MachineID, Error: st.Error, OwnError: st.OwnError, Refused: st.Refused}
 	if st.PlexTV != nil {
 		out.PlexTV = st.PlexTV
+	}
+	if len(st.Own) > 0 {
+		out.Own = st.Own
 	}
 	return out
 }
@@ -186,6 +189,18 @@ func (a plexBridgeController) Claim(ctx context.Context, code string) error {
 func (a plexBridgeController) Unlink(ctx context.Context) error { return a.c.Unlink(ctx) }
 
 func (a plexBridgeController) Sync(ctx context.Context) error { return a.c.Sync(ctx) }
+
+func (a plexBridgeController) Own(profileID, accountID string) any {
+	return a.c.Own(profileID, accountID)
+}
+
+func (a plexBridgeController) LinkOwn(ctx context.Context, profileID, accountID string) (string, error) {
+	return a.c.LinkOwn(ctx, profileID, accountID)
+}
+
+func (a plexBridgeController) UnlinkOwn(ctx context.Context, profileID string) error {
+	return a.c.UnlinkOwn(ctx, profileID)
+}
 
 // bridgeWatchRooms hands the watch rooms to the Jellyfin bridge (SyncPlay)
 // only when they exist: a nil *Service in the interface would look set.

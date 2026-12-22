@@ -70,9 +70,11 @@ func (s *Server) fromTransient(r *http.Request) (jellyfinbridge.Caller, bool) {
 	if !ok {
 		return c, false
 	}
-	if s.deps.Accounts != nil && s.deps.Accounts.IsExpired(c.Profile.AccountID) {
+	profile, ok := s.profile(c.Profile.ID)
+	if !ok || profile.AccountID != c.Session.AccountID {
 		return jellyfinbridge.Caller{}, false
 	}
+	c.Profile = profile
 	c.Client, c.Device, c.DeviceID, c.Version = param(r, "X-Plex-Product"), param(r, "X-Plex-Device-Name"), param(r, "X-Plex-Client-Identifier"), param(r, "X-Plex-Version")
 	if c.Device == "" {
 		c.Device = param(r, "X-Plex-Device")

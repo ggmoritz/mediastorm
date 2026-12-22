@@ -302,9 +302,8 @@ func (app *serverApp) registerAccountMediaAndShareRoutes() {
 			},
 			PlexTV: os.Getenv("MEDIASTORM_PLEXTV_URL"), // tests only
 		})
-		if app.settings.PlexBridge.Enabled {
-			_ = app.plexBridge.Apply(app.settings.PlexBridge) // logged, shown on the admin page
-		}
+		// Also while off: links of deleted profiles end nevertheless.
+		_ = app.plexBridge.Apply(app.settings.PlexBridge) // logged, shown on the admin page
 	}
 
 	app.addr = fmt.Sprintf("%s:%d", app.settings.Server.Host, app.settings.Server.Port)

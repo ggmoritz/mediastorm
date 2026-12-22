@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -178,6 +179,17 @@ func (a *JellyfinBridgeAdmin) Put(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.BaseURL = baseURL
+	cur, err := a.cfg.Load()
+	if err != nil {
+		writeBridgeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if in.Port != cur.JellyfinBridge.Port && cur.PlexBridge.OwnAccounts {
+		if ports, _ := cur.PlexBridge.OwnPorts(); slices.Contains(ports, in.Port) {
+			writeBridgeError(w, http.StatusBadRequest, "port "+strconv.Itoa(in.Port)+" is set aside for people's own Plex accounts: choose another, or change those")
+			return
+		}
+	}
 
 	wasActive := false
 	if err := a.cfg.Update(func(s *config.Settings) error {

@@ -236,7 +236,7 @@ func (s *Server) handleActivities(w http.ResponseWriter, r *http.Request) {
 // recording of the channel: an activity "grabber.grab" that starts with the
 // tune and ends with the session. The tune's answer names it.
 func (s *Server) grabActivity(l *live, event string) {
-	s.events.tell(l.caller.Profile.ID, "activity", "ActivityNotification", map[string]any{"event": event, "uuid": l.activity, "Activity": s.activity(l, event == "ended")})
+	s.events.tell(s, l.caller.Profile.ID, "activity", "ActivityNotification", map[string]any{"event": event, "uuid": l.activity, "Activity": s.activity(l, event == "ended")})
 }
 
 func (s *Server) activity(l *live, ended bool) map[string]any {

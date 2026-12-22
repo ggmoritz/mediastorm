@@ -94,6 +94,8 @@ type link struct {
 	cancel    context.CancelFunc // of the linked work
 	work      sync.WaitGroup     // the linked work's goroutines
 	stopped   bool
+	life      context.Context // ends when the server stops
+	end       context.CancelFunc
 	asks      askLimit
 	cat       catalogue // what Plex's guids name (discover.go)
 
@@ -108,7 +110,8 @@ type pendingPin struct {
 }
 
 func newLink(s *Server, base, dir string) *link {
-	l := &link{s: s, dir: dir, poke: make(chan struct{}, 1), byHash: map[string]linkMember{}, verdicts: map[string]tokenVerdict{}, slots: make(chan struct{}, 16)}
+	life, end := context.WithCancel(context.Background())
+	l := &link{s: s, life: life, end: end, dir: dir, poke: make(chan struct{}, 1), byHash: map[string]linkMember{}, verdicts: map[string]tokenVerdict{}, slots: make(chan struct{}, 16)}
 	if dir != "" {
 		if raw, err := os.ReadFile(filepath.Join(dir, "plextv.json")); err == nil {
 			if err := json.Unmarshal(raw, &l.st); err != nil {
@@ -161,13 +164,7 @@ func (l *link) saveLocked() {
 	}
 	raw, err := json.Marshal(l.st)
 	if err == nil {
-		err = os.MkdirAll(l.dir, 0o755)
-	}
-	path := filepath.Join(l.dir, "plextv.json")
-	if err == nil {
-		if err = os.WriteFile(path+".tmp", raw, 0o600); err == nil {
-			err = os.Rename(path+".tmp", path)
-		}
+		err = writeSecret(filepath.Join(l.dir, "plextv.json"), raw)
 	}
 	if err != nil {
 		log.Printf("[plex-bridge] plex.tv link not saved: %v", err)
@@ -178,6 +175,20 @@ func (l *link) linked() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.st.ServerToken != ""
+}
+
+// ownerID is the Plex account the server belongs to, or 0.
+func (l *link) ownerID() int64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.st.OwnerID
+}
+
+// waiting reports whether a link waits for its owner's approval at plex.tv.
+func (l *link) waiting() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.pin != nil
 }
 
 // owner names the account the server belongs to, and whether it has Plex
@@ -376,7 +387,7 @@ func (l *link) syncSoon() bool {
 	}
 	l.lastSync = time.Now()
 	l.mu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(l.life, 20*time.Second)
 	defer cancel()
 	return l.sync(ctx) == nil
 }
@@ -397,8 +408,8 @@ func (l *link) sync(ctx context.Context) error {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.st.ServerToken != token {
-		return errNotLinked
+	if l.stopped || l.st.ServerToken != token {
+		return errNotLinked // what is on disk is another server's by now
 	}
 	var members []linkMember
 	for _, a := range list {

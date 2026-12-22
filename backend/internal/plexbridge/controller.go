@@ -12,13 +12,28 @@ import (
 	"novastream/config"
 )
 
-// Controller runs the bridge while it is enabled.
+// Controller runs the bridge while it is enabled: the main server and those of
+// people's own accounts.
 type Controller struct {
 	mu      sync.Mutex
 	deps    *Deps
 	server  *Server
 	running config.PlexBridgeSettings
 	lastErr error
+	own     *owns
+
+	sharing sync.Mutex
+	shared  *common
+}
+
+// common is what all servers share, read from disk once one is there.
+func (c *Controller) common(cacheDir string) *common {
+	c.sharing.Lock()
+	defer c.sharing.Unlock()
+	if c.shared == nil {
+		c.shared = newCommon(bridgeDir(cacheDir))
+	}
+	return c.shared
 }
 
 // Status describes the bridge for the admin page.
@@ -28,6 +43,11 @@ type Status struct {
 	MachineID string         `json:"machineId,omitempty"`
 	Error     string         `json:"error,omitempty"`
 	PlexTV    *AccountStatus `json:"plexTv,omitempty"`
+	Own       []OwnStatus    `json:"own,omitempty"` // people's own accounts
+	OwnError  string         `json:"ownError,omitempty"`
+	// Refused are profiles the settings name for the main server but which
+	// may not be used: their account has expired or is gone.
+	Refused []string `json:"refused,omitempty"`
 }
 
 // AccountStatus describes the link to plex.tv.
@@ -134,10 +154,12 @@ func (c *Controller) Configure(deps Deps) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.deps = &deps
+	c.own = newOwns(deps, func() *common { return c.common(deps.CacheDir) })
 }
 
 // Apply starts, stops or restarts the bridge for cfg. Only the address needs
-// a restart; everything else is read live.
+// a restart; everything else is read live. The error is the main server's:
+// those of own accounts run without it, and their state is in the status.
 func (c *Controller) Apply(cfg config.PlexBridgeSettings) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -149,6 +171,8 @@ func (c *Controller) Apply(cfg config.PlexBridgeSettings) error {
 		c.stopLocked(ctx)
 		cancel()
 	}
+	// Between the main server's stop and start, so that ports can change hands.
+	c.own.apply(cfg)
 	c.lastErr = nil
 	if !cfg.Enabled || c.server != nil {
 		return nil
@@ -158,7 +182,7 @@ func (c *Controller) Apply(cfg config.PlexBridgeSettings) error {
 		// Apps would see a new server after every restart.
 		log.Printf("[plex-bridge] could not persist machine id: %v", err)
 	}
-	srv := New(*c.deps, cfg, id)
+	srv := newServer(*c.deps, cfg, id, bridgeDir(c.deps.CacheDir), c.common(c.deps.CacheDir), nil)
 	if err := srv.Start(); err != nil {
 		_ = srv.Shutdown(context.Background())
 		c.lastErr = err
@@ -182,9 +206,16 @@ func (c *Controller) Status() Status {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	var st Status
+	if c.own != nil {
+		var err error
+		if st.Own, err = c.own.list(); err != nil {
+			st.OwnError = err.Error()
+		}
+	}
 	if c.server != nil {
 		st.Running, st.Port, st.MachineID = true, c.server.port(), c.server.machineID
 		st.PlexTV = c.server.link.status()
+		st.Refused = c.server.refused()
 	}
 	if c.lastErr != nil {
 		st.Error = c.lastErr.Error()
@@ -198,5 +229,14 @@ func (c *Controller) Shutdown(ctx context.Context) {
 	defer c.mu.Unlock()
 	if c.server != nil {
 		c.stopLocked(ctx)
+	}
+	if c.own != nil {
+		c.own.close()
+	}
+	c.sharing.Lock()
+	defer c.sharing.Unlock()
+	if c.shared != nil {
+		c.shared.ids.close() // stores what is not stored yet
+		c.shared = nil
 	}
 }
