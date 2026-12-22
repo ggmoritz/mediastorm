@@ -263,6 +263,7 @@ func (app *serverApp) registerAccountMediaAndShareRoutes() {
 				RecordingsList:      bridgeRecordings(app.recordingsService, app.recordingsHandler.List),
 				RecordingCreateEPG:  bridgeRecordings(app.recordingsService, app.recordingsHandler.CreateEPG),
 				RecordingCancel:     bridgeRecordings(app.recordingsService, app.recordingsHandler.Cancel),
+				RecordingUpdate:     bridgeRecordings(app.recordingsService, app.recordingsHandler.UpdateRecording),
 				RecordingDelete:     bridgeRecordings(app.recordingsService, app.recordingsHandler.Delete),
 				RecordingRules:      bridgeRecordings(app.recordingsService, app.recordingsHandler.ListRules),
 				RecordingRuleCreate: bridgeRecordings(app.recordingsService, app.recordingsHandler.CreateRule),

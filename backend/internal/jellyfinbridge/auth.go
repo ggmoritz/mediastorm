@@ -175,6 +175,9 @@ type principal struct {
 	// liveBacklog: another bridge's caller whose live tunes keep the source's
 	// DVR backlog (Caller.LiveBacklog).
 	liveBacklog bool
+	// timersOwnRule: another bridge's caller for whom a programme is recorded
+	// by one rule only (Caller.TimersOwnRule).
+	timersOwnRule bool
 }
 
 type principalKey struct{}
